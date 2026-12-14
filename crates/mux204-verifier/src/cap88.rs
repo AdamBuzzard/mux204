@@ -17,19 +17,20 @@ pub fn check_and_advance_window(
     if amount <= 0 {
         return Err(VerifierError::InvalidAmount);
     }
-    if per_tx_cap < 0 || daily_cap < 0 {
+    if per_tx_cap < 0 || daily_cap < 0 || per_tx_cap > daily_cap {
         return Err(VerifierError::InvalidCap);
     }
     if amount > per_tx_cap {
         return Err(VerifierError::PerTxCapExceeded);
     }
 
-    let (active_start, active_spent) =
-        if window_start == 0 || now_ts >= window_start.saturating_add(SECONDS_PER_DAY) {
-            (now_ts, 0_i128)
-        } else {
-            (window_start, spent)
-        };
+    let is_new_window =
+        (window_start == 0 && spent == 0) || now_ts >= window_start.saturating_add(SECONDS_PER_DAY);
+    let (active_start, active_spent) = if is_new_window {
+        (now_ts, 0_i128)
+    } else {
+        (window_start, spent)
+    };
 
     let new_spent = active_spent
         .checked_add(amount)

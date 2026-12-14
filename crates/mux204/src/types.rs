@@ -43,6 +43,11 @@ pub enum Error {
     InvalidClawbackReconcile = 33,
     ReconcilerBlockedInPqMode = 34,
     SameSubAccount = 35,
+    UpgradeNotPending = 36,
+    UpgradeTimelocked = 37,
+    UpgradesFrozen = 38,
+    ZeroKeyOrHashNotAllowed = 39,
+    InvalidCapRange = 40,
 }
 
 impl From<VerifierError> for Error {
@@ -53,7 +58,7 @@ impl From<VerifierError> for Error {
             VerifierError::InvalidContextLength => Error::InvalidContextLength,
             VerifierError::InvalidColdHash => Error::InvalidColdHash,
             VerifierError::InvalidAmount => Error::InvalidAmount,
-            VerifierError::InvalidCap => Error::InvalidAmount,
+            VerifierError::InvalidCap => Error::InvalidCapRange,
             VerifierError::PerTxCapExceeded => Error::PerTxCapExceeded,
             VerifierError::DailyCapExceeded => Error::DailyCapExceeded,
             VerifierError::Overflow => Error::Overflow,
@@ -98,12 +103,21 @@ pub struct OperatorPolicy {
 pub struct SpendWindow {
     pub window_start_ts: u64,
     pub spent: i128,
+    pub last_ledger_seq: u32,
+    pub spent_in_ledger: i128,
 }
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingColdRotation {
     pub new_hash: BytesN<32>,
+    pub execute_after_ts: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingUpgrade {
+    pub new_wasm_hash: BytesN<32>,
     pub execute_after_ts: u64,
 }
 
@@ -123,7 +137,7 @@ pub enum VaultSignature {
     ColdRecoveryWitness(PqScheme, Bytes, Bytes),
 }
 
-/// Storage keys frozen at `v1.0.0`. `MuxedAddress` is never stored directly as a key.
+/// Persistent and instance storage keys. `MuxedAddress` is never stored directly as a key.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
@@ -136,12 +150,15 @@ pub enum DataKey {
     ColdRecoveryPkHash,
     PendingColdRotation,
     Reconciler,
-    // ── Persistent storage (epoch-scoped signers, CAP-0088 spend windows, W... sub-balances) ──
+    PendingUpgrade,
+    UpgradesFrozen,
+    // ── Persistent storage (epoch/generation-scoped signers, CAP-0088 spend windows, W... sub-balances) ──
     Sovereign(u64, BytesN<32>),
     ClassicalSovereign(u64, BytesN<32>),
     Operator(u64, BytesN<32>),
-    OperatorPolicy(u64, BytesN<32>, Address),
-    OperatorSpend(u64, BytesN<32>, Address),
+    OperatorGen(u64, BytesN<32>),
+    OperatorPolicy(u64, BytesN<32>, u32, Address),
+    OperatorSpend(u64, BytesN<32>, u32, Address),
     SubBalance(u64, Address),
     TotalAllocated(Address),
     AttributedRef(BytesN<32>),
@@ -224,5 +241,27 @@ pub struct PqLockdownEvent {
 pub struct ColdRecoveryEvent {
     pub new_epoch: u64,
     pub pq_only: bool,
+    pub timestamp: u64,
+}
+
+#[contractevent(topics = ["upg_prop"])]
+pub struct UpgradeProposedEvent {
+    pub new_wasm_hash: BytesN<32>,
+    pub execute_after_ts: u64,
+}
+
+#[contractevent(topics = ["upg_exec"])]
+pub struct UpgradeExecutedEvent {
+    pub new_wasm_hash: BytesN<32>,
+    pub timestamp: u64,
+}
+
+#[contractevent(topics = ["upg_cancel"])]
+pub struct UpgradeCancelledEvent {
+    pub timestamp: u64,
+}
+
+#[contractevent(topics = ["upg_freeze"])]
+pub struct UpgradesFrozenEvent {
     pub timestamp: u64,
 }

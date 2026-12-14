@@ -16,3 +16,4 @@ mux204-verifier = { path = "../mux204-verifier" }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
+proptest = { version = "1", default-features = false, features = ["std"] }

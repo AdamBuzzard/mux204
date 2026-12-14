@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 //! Clean-room Soroban Protocol 30 verification and accounting primitives.
 //!

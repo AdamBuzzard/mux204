@@ -34,6 +34,19 @@ fn test_cap88_window_same_second_and_rollover() {
     let (s3, spent3) =
         check_and_advance_window(start + SECONDS_PER_DAY, s2, spent2, 50, 50, 100).unwrap();
     assert_eq!((s3, spent3), (start + SECONDS_PER_DAY, 50));
+
+    // Reject invalid cap range (per_tx_cap > daily_cap) and accumulate correctly at timestamp 0.
+    assert_eq!(
+        check_and_advance_window(start, 0, 0, 10, 101, 100),
+        Err(VerifierError::InvalidCap)
+    );
+    let (z1, z_spent1) = check_and_advance_window(0, 0, 0, 40, 50, 100).unwrap();
+    let (z2, z_spent2) = check_and_advance_window(0, z1, z_spent1, 40, 50, 100).unwrap();
+    assert_eq!((z2, z_spent2), (0, 80));
+    assert_eq!(
+        check_and_advance_window(0, z2, z_spent2, 30, 50, 100),
+        Err(VerifierError::DailyCapExceeded)
+    );
 }
 
 #[test]

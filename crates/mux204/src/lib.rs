@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 //! `mux204`: Protocol 30 ("Bell") quantum-safe omnibus smart-contract treasury.
 //!
@@ -29,22 +30,20 @@ use soroban_sdk::{
 
 pub use types::{
     ClawbackReconciledEvent, ColdRecoveryEvent, DataKey, Error, MuxDepositEvent, OperatorKey,
-    OperatorPolicy, OperatorScheme, PendingColdRotation, PqLockdownEvent, PqSignerRecord,
-    SpendWindow, SubReallocatedEvent, SubTransferEvent, SubWithdrawEvent,
-    UnallocatedAttributedEvent, UnallocatedSweepEvent, VaultSignature,
+    OperatorPolicy, OperatorScheme, PendingColdRotation, PendingUpgrade, PqLockdownEvent,
+    PqSignerRecord, SpendWindow, SubReallocatedEvent, SubTransferEvent, SubWithdrawEvent,
+    UnallocatedAttributedEvent, UnallocatedSweepEvent, UpgradeCancelledEvent,
+    UpgradeExecutedEvent, UpgradeProposedEvent, UpgradesFrozenEvent, VaultSignature,
 };
 
-contractmeta!(key = "binver", val = "1.0.0");
+contractmeta!(key = "binver", val = env!("CARGO_PKG_VERSION"));
 contractmeta!(
     key = "desc",
     val = "Protocol 30 omnibus treasury: CAP-0084 W... sub-accounts and CAP-0087 FIPS 204 ML-DSA"
 );
 
-const COLD_ROTATION_DELAY_SECS: u64 = 604_800; // 7 days
-const INSTANCE_TTL_THRESHOLD: u32 = 259_200;
-const INSTANCE_TTL_EXTEND: u32 = 518_400;
-const PERSISTENT_TTL_THRESHOLD: u32 = 518_400;
-const PERSISTENT_TTL_EXTEND: u32 = 1_036_800;
+const TIMELOCK_DELAY_SECS: u64 = 604_800; // 7 days
+const TARGET_TTL_LEDGERS: u32 = 1_036_800;
 
 #[contract]
 pub struct Mux204;
@@ -64,6 +63,8 @@ impl Mux204 {
         if env.storage().instance().has(&DataKey::Initialized) {
             return Err(Error::AlreadyInitialized);
         }
+        require_non_zero_32(&init_ed_pk)?;
+        require_non_zero_32(&cold_recovery_hash)?;
         validate_pk_len(init_pq_scheme, &init_pq_pk)?;
 
         let now = env.ledger().timestamp();
@@ -76,10 +77,11 @@ impl Mux204 {
         inst.set(&DataKey::SovereignCount, &1_u32);
         inst.set(&DataKey::ClassicalCount, &1_u32);
         inst.set(&DataKey::ColdRecoveryPkHash, &cold_recovery_hash);
+        inst.set(&DataKey::UpgradesFrozen, &false);
         if let Some(rec) = reconciler {
             inst.set(&DataKey::Reconciler, &rec);
         }
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
+        bump_instance(&env);
 
         set_persistent(
             &env,
@@ -96,7 +98,7 @@ impl Mux204 {
 
     /// Atomic SAC deposit into a `W...` virtual sub-account.
     ///
-    /// Passes the UN-MUXED contract address to `SAC.transfer` so passive `CAP-0067`
+    /// Passes the un-muxed contract address to `SAC.transfer` so passive `CAP-0067`
     /// reconciliation (`attribute_unallocated`) can never double-count atomic deposits.
     pub fn deposit_muxed(
         env: Env,
@@ -106,6 +108,8 @@ impl Mux204 {
         amount: i128,
     ) -> Result<(), Error> {
         require_initialized(&env)?;
+        bump_instance(&env);
+
         let self_addr = env.current_contract_address();
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -153,6 +157,7 @@ impl Mux204 {
         ref_hash: BytesN<32>,
     ) -> Result<(), Error> {
         require_initialized(&env)?;
+        bump_instance(&env);
         let self_addr = env.current_contract_address();
 
         if let Some(rec) = env
@@ -205,8 +210,6 @@ impl Mux204 {
     }
 
     /// Withdraws tokens from `mux_id` to an external `G...`, `M...`, `C...`, or `W...` destination.
-    ///
-    /// Self-transfers back to `self_addr` are rejected to preserve `TotalAllocated` parity.
     pub fn withdraw_from_sub(
         env: Env,
         mux_id: u64,
@@ -217,6 +220,7 @@ impl Mux204 {
         let self_addr = env.current_contract_address();
         self_addr.require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -249,26 +253,8 @@ impl Mux204 {
     ) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
-
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
-        if from_mux_id == to_mux_id {
-            return Err(Error::SameSubAccount);
-        }
-
-        let from_key = DataKey::SubBalance(from_mux_id, token.clone());
-        let from_bal: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
-        if from_bal < amount {
-            return Err(Error::InsufficientSubBalance);
-        }
-
-        let to_key = DataKey::SubBalance(to_mux_id, token.clone());
-        let to_bal: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
-        let new_to = to_bal.checked_add(amount).ok_or(Error::Overflow)?;
-
-        set_persistent(&env, &from_key, &(from_bal - amount));
-        set_persistent(&env, &to_key, &new_to);
+        bump_instance(&env);
+        move_sub_balance(&env, from_mux_id, to_mux_id, &token, amount)?;
 
         SubTransferEvent {
             token,
@@ -290,6 +276,7 @@ impl Mux204 {
         let self_addr = env.current_contract_address();
         self_addr.require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -323,26 +310,8 @@ impl Mux204 {
     ) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
-
-        if amount <= 0 {
-            return Err(Error::InvalidAmount);
-        }
-        if from_mux_id == to_mux_id {
-            return Err(Error::SameSubAccount);
-        }
-
-        let from_key = DataKey::SubBalance(from_mux_id, token.clone());
-        let from_bal: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
-        if from_bal < amount {
-            return Err(Error::InsufficientSubBalance);
-        }
-
-        let to_key = DataKey::SubBalance(to_mux_id, token.clone());
-        let to_bal: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
-        let new_to = to_bal.checked_add(amount).ok_or(Error::Overflow)?;
-
-        set_persistent(&env, &from_key, &(from_bal - amount));
-        set_persistent(&env, &to_key, &new_to);
+        bump_instance(&env);
+        move_sub_balance(&env, from_mux_id, to_mux_id, &token, amount)?;
 
         SubReallocatedEvent {
             token,
@@ -364,6 +333,7 @@ impl Mux204 {
         let self_addr = env.current_contract_address();
         self_addr.require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -395,6 +365,7 @@ impl Mux204 {
     ) -> Result<BytesN<32>, Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
         validate_pk_len(scheme, &pq_pk)?;
 
         let epoch = read_epoch(&env);
@@ -425,6 +396,7 @@ impl Mux204 {
     pub fn remove_sovereign_pq(env: Env, pq_pk_hash: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let epoch = read_epoch(&env);
         let key = DataKey::Sovereign(epoch, pq_pk_hash);
@@ -443,14 +415,20 @@ impl Mux204 {
         env.storage().persistent().remove(&key);
         env.storage()
             .instance()
-            .set(&DataKey::SovereignCount, &(count - 1));
+            .set(&DataKey::SovereignCount, &count.saturating_sub(1));
         Ok(())
     }
 
-    /// Adds a classical Ed25519 co-signer for Hybrid AND authorization.
+    /// Adds a classical Ed25519 co-signer for Hybrid AND authorization (blocked post-lockdown).
     pub fn add_sovereign_ed25519(env: Env, ed_pk: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
+
+        if Mux204::pq_only_mode(env.clone()) {
+            return Err(Error::PqOnlyModeActive);
+        }
+        require_non_zero_32(&ed_pk)?;
 
         let epoch = read_epoch(&env);
         let key = DataKey::ClassicalSovereign(epoch, ed_pk);
@@ -471,17 +449,14 @@ impl Mux204 {
     pub fn remove_sovereign_ed25519(env: Env, ed_pk: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let epoch = read_epoch(&env);
         let key = DataKey::ClassicalSovereign(epoch, ed_pk);
         if !env.storage().persistent().has(&key) {
             return Err(Error::InvalidSigner);
         }
-        let pq_only: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::PqOnlyMode)
-            .unwrap_or(false);
+        let pq_only = Mux204::pq_only_mode(env.clone());
         let count: u32 = env
             .storage()
             .instance()
@@ -498,7 +473,7 @@ impl Mux204 {
         Ok(())
     }
 
-    /// Registers a daily operator key (`Ed25519` or `MlDsa44`) and returns its `op_id = sha256(pub_key)`.
+    /// Registers a daily operator key (`Ed25519` or `MlDsa44`) and returns `op_id = sha256(pub_key)`.
     pub fn set_operator(
         env: Env,
         scheme: OperatorScheme,
@@ -506,12 +481,15 @@ impl Mux204 {
     ) -> Result<BytesN<32>, Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         match scheme {
             OperatorScheme::Ed25519 => {
-                if pub_key.len() != 32 {
-                    return Err(Error::InvalidKeyLength);
+                if Mux204::pq_only_mode(env.clone()) {
+                    return Err(Error::PqOnlyModeActive);
                 }
+                let pk32 = BytesN::<32>::try_from(&pub_key).map_err(|_| Error::InvalidKeyLength)?;
+                require_non_zero_32(&pk32)?;
             }
             OperatorScheme::MlDsa44 => {
                 if pub_key.len() != ML_DSA_44_PK_LEN {
@@ -530,19 +508,24 @@ impl Mux204 {
         Ok(op_id)
     }
 
-    /// Revokes a registered daily operator key immediately.
+    /// Revokes an operator and increments its generation counter (`O(1)` policy/spend wipe).
     pub fn revoke_operator(env: Env, op_id: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let epoch = read_epoch(&env);
         env.storage()
             .persistent()
-            .remove(&DataKey::Operator(epoch, op_id));
+            .remove(&DataKey::Operator(epoch, op_id.clone()));
+        let next_gen = read_operator_gen(&env, epoch, &op_id)
+            .checked_add(1)
+            .ok_or(Error::Overflow)?;
+        set_persistent(&env, &DataKey::OperatorGen(epoch, op_id), &next_gen);
         Ok(())
     }
 
-    /// Configures per-token per-tx and 24-hour CAP-0088 timestamp limits for an operator.
+    /// Configures per-token per-ledger and 24-hour CAP-0088 timestamp limits for an operator.
     pub fn set_operator_policy(
         env: Env,
         op_id: BytesN<32>,
@@ -553,10 +536,16 @@ impl Mux204 {
     ) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         if per_tx_cap < 0 || daily_cap < 0 {
             return Err(Error::InvalidAmount);
         }
+        if per_tx_cap > daily_cap {
+            return Err(Error::InvalidCapRange);
+        }
+        require_sac(&token)?;
+
         let epoch = read_epoch(&env);
         if !env
             .storage()
@@ -566,9 +555,10 @@ impl Mux204 {
             return Err(Error::InvalidSigner);
         }
 
+        let gen = read_operator_gen(&env, epoch, &op_id);
         set_persistent(
             &env,
-            &DataKey::OperatorPolicy(epoch, op_id, token),
+            &DataKey::OperatorPolicy(epoch, op_id, gen, token),
             &OperatorPolicy {
                 per_tx_cap,
                 daily_cap,
@@ -578,24 +568,43 @@ impl Mux204 {
         Ok(())
     }
 
+    /// Removes a specific token allowance from an active operator.
+    pub fn remove_operator_policy(
+        env: Env,
+        op_id: BytesN<32>,
+        token: Address,
+    ) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        require_initialized(&env)?;
+        bump_instance(&env);
+
+        let epoch = read_epoch(&env);
+        let gen = read_operator_gen(&env, epoch, &op_id);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::OperatorPolicy(epoch, op_id, gen, token));
+        Ok(())
+    }
+
     /// Sets or clears the non-withdrawing `Reconciler` account for passive `W...` attributions.
     pub fn set_reconciler(env: Env, reconciler: Option<Address>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let inst = env.storage().instance();
         match reconciler {
             Some(addr) => inst.set(&DataKey::Reconciler, &addr),
             None => inst.remove(&DataKey::Reconciler),
         }
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
         Ok(())
     }
 
-    /// Engages Q-Day Lockdown in one transaction, retiring classical Ed25519 signers.
+    /// Engages irreversible Q-Day Lockdown in one transaction, retiring classical Ed25519 signers.
     pub fn activate_pq_only_mode(env: Env) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let count: u32 = env
             .storage()
@@ -606,9 +615,7 @@ impl Mux204 {
             return Err(Error::SovereignRequired);
         }
 
-        let inst = env.storage().instance();
-        inst.set(&DataKey::PqOnlyMode, &true);
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
+        env.storage().instance().set(&DataKey::PqOnlyMode, &true);
 
         PqLockdownEvent {
             epoch: read_epoch(&env),
@@ -622,20 +629,20 @@ impl Mux204 {
     pub fn propose_cold_rotation(env: Env, new_hash: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
+        require_non_zero_32(&new_hash)?;
 
         let execute_after_ts = env
             .ledger()
             .timestamp()
-            .saturating_add(COLD_ROTATION_DELAY_SECS);
-        let inst = env.storage().instance();
-        inst.set(
+            .saturating_add(TIMELOCK_DELAY_SECS);
+        env.storage().instance().set(
             &DataKey::PendingColdRotation,
             &PendingColdRotation {
                 new_hash,
                 execute_after_ts,
             },
         );
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
         Ok(())
     }
 
@@ -643,6 +650,7 @@ impl Mux204 {
     pub fn execute_cold_rotation(env: Env) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         let inst = env.storage().instance();
         let pending: PendingColdRotation = inst
@@ -654,7 +662,6 @@ impl Mux204 {
 
         inst.set(&DataKey::ColdRecoveryPkHash, &pending.new_hash);
         inst.remove(&DataKey::PendingColdRotation);
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
         Ok(())
     }
 
@@ -662,6 +669,7 @@ impl Mux204 {
     pub fn cancel_cold_rotation(env: Env) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
 
         env.storage()
             .instance()
@@ -669,8 +677,8 @@ impl Mux204 {
         Ok(())
     }
 
-    /// Emergency cold recovery: increments `SignerEpoch` (O(1) wipe of all hot signers)
-    /// and installs a fresh Sovereign authority.
+    /// Emergency cold recovery: increments `SignerEpoch` (O(1) wipe of all hot signers & reconcilers),
+    /// clears pending upgrades/rotations, preserves monotonic Q-Day lockdown, and installs fresh authority.
     pub fn execute_cold_recovery(
         env: Env,
         new_ed_pk: Option<BytesN<32>>,
@@ -681,10 +689,21 @@ impl Mux204 {
     ) -> Result<BytesN<32>, Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
+        bump_instance(&env);
         validate_pk_len(new_pq_scheme, &new_pq_pk)?;
 
-        if !lock_pq_only && new_ed_pk.is_none() {
+        let effective_pq_only = Mux204::pq_only_mode(env.clone()) || lock_pq_only;
+        if effective_pq_only && new_ed_pk.is_some() {
+            return Err(Error::PqOnlyModeActive);
+        }
+        if !effective_pq_only && new_ed_pk.is_none() {
             return Err(Error::SovereignRequired);
+        }
+        if let Some(ref ed) = new_ed_pk {
+            require_non_zero_32(ed)?;
+        }
+        if let Some(ref hash) = new_cold_hash {
+            require_non_zero_32(hash)?;
         }
 
         let new_epoch = read_epoch(&env).checked_add(1).ok_or(Error::Overflow)?;
@@ -694,8 +713,10 @@ impl Mux204 {
         let inst = env.storage().instance();
         inst.set(&DataKey::SignerEpoch, &new_epoch);
         inst.set(&DataKey::SovereignCount, &1_u32);
-        inst.set(&DataKey::PqOnlyMode, &lock_pq_only);
+        inst.set(&DataKey::PqOnlyMode, &effective_pq_only);
         inst.remove(&DataKey::PendingColdRotation);
+        inst.remove(&DataKey::PendingUpgrade);
+        inst.remove(&DataKey::Reconciler);
         if let Some(hash) = new_cold_hash {
             inst.set(&DataKey::ColdRecoveryPkHash, &hash);
         }
@@ -715,47 +736,157 @@ impl Mux204 {
         } else {
             inst.set(&DataKey::ClassicalCount, &0_u32);
         }
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
 
         ColdRecoveryEvent {
             new_epoch,
-            pq_only: lock_pq_only,
+            pq_only: effective_pq_only,
             timestamp: now,
         }
         .publish(&env);
         Ok(pq_hash)
     }
 
-    /// Upgrades contract executable using Protocol 28+ `ContractExecutable::Wasm`.
-    pub fn upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
+    /// Proposes a 7-day timelocked contract WASM upgrade (mirrors cold-rotation watchtower safety).
+    pub fn propose_upgrade(env: Env, new_wasm_hash: BytesN<32>) -> Result<(), Error> {
         env.current_contract_address().require_auth();
         require_initialized(&env)?;
-        env.deployer()
-            .update_current_contract(ContractExecutable::Wasm(new_wasm_hash));
+        bump_instance(&env);
+
+        if Mux204::upgrades_frozen(env.clone()) {
+            return Err(Error::UpgradesFrozen);
+        }
+        require_non_zero_32(&new_wasm_hash)?;
+
+        let execute_after_ts = env
+            .ledger()
+            .timestamp()
+            .saturating_add(TIMELOCK_DELAY_SECS);
+        env.storage().instance().set(
+            &DataKey::PendingUpgrade,
+            &PendingUpgrade {
+                new_wasm_hash: new_wasm_hash.clone(),
+                execute_after_ts,
+            },
+        );
+        UpgradeProposedEvent {
+            new_wasm_hash,
+            execute_after_ts,
+        }
+        .publish(&env);
         Ok(())
     }
 
-    /// Permissionlessly extends instance and listed persistent ledger TTLs.
-    pub fn extend_ttl(env: Env, pq_key_ids: Vec<BytesN<32>>, tokens: Vec<Address>) {
+    /// Executes a proposed WASM upgrade after the 7-day timelock has elapsed.
+    pub fn execute_upgrade(env: Env) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        require_initialized(&env)?;
+        bump_instance(&env);
+
+        if Mux204::upgrades_frozen(env.clone()) {
+            return Err(Error::UpgradesFrozen);
+        }
         let inst = env.storage().instance();
-        if !inst.has(&DataKey::Initialized) {
+        let pending: PendingUpgrade = inst
+            .get(&DataKey::PendingUpgrade)
+            .ok_or(Error::UpgradeNotPending)?;
+        let now = env.ledger().timestamp();
+        if now < pending.execute_after_ts {
+            return Err(Error::UpgradeTimelocked);
+        }
+
+        inst.remove(&DataKey::PendingUpgrade);
+        env.deployer()
+            .update_current_contract(ContractExecutable::Wasm(pending.new_wasm_hash.clone()));
+        UpgradeExecutedEvent {
+            new_wasm_hash: pending.new_wasm_hash,
+            timestamp: now,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Cancels a pending WASM upgrade under Sovereign auth.
+    pub fn cancel_upgrade(env: Env) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        require_initialized(&env)?;
+        bump_instance(&env);
+
+        env.storage().instance().remove(&DataKey::PendingUpgrade);
+        UpgradeCancelledEvent {
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permanently freezes WASM upgrades for immutable institutional vaults.
+    pub fn freeze_upgrades(env: Env) -> Result<(), Error> {
+        env.current_contract_address().require_auth();
+        require_initialized(&env)?;
+        bump_instance(&env);
+
+        let inst = env.storage().instance();
+        inst.set(&DataKey::UpgradesFrozen, &true);
+        inst.remove(&DataKey::PendingUpgrade);
+        UpgradesFrozenEvent {
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Permissionlessly extends instance TTL plus listed Sovereign & TotalAllocated entries.
+    pub fn extend_ttl(
+        env: Env,
+        pq_key_ids: Vec<BytesN<32>>,
+        ed_keys: Vec<BytesN<32>>,
+        tokens: Vec<Address>,
+    ) {
+        if !env.storage().instance().has(&DataKey::Initialized) {
             return;
         }
-        inst.extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_EXTEND);
+        bump_instance(&env);
         let epoch = read_epoch(&env);
-        let pers = env.storage().persistent();
 
         for pk_hash in pq_key_ids.iter() {
-            let k = DataKey::Sovereign(epoch, pk_hash);
-            if pers.has(&k) {
-                pers.extend_ttl(&k, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
-            }
+            bump_persistent(&env, &DataKey::Sovereign(epoch, pk_hash));
+        }
+        for ed_pk in ed_keys.iter() {
+            bump_persistent(&env, &DataKey::ClassicalSovereign(epoch, ed_pk));
         }
         for tok in tokens.iter() {
-            let k = DataKey::TotalAllocated(tok);
-            if pers.has(&k) {
-                pers.extend_ttl(&k, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
-            }
+            bump_persistent(&env, &DataKey::TotalAllocated(tok));
+        }
+    }
+
+    /// Permissionlessly extends persistent TTLs for an operator, its generation, policies, and spend windows.
+    pub fn extend_operator_ttl(env: Env, op_id: BytesN<32>, tokens: Vec<Address>) {
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return;
+        }
+        bump_instance(&env);
+        let epoch = read_epoch(&env);
+        let gen = read_operator_gen(&env, epoch, &op_id);
+
+        bump_persistent(&env, &DataKey::Operator(epoch, op_id.clone()));
+        bump_persistent(&env, &DataKey::OperatorGen(epoch, op_id.clone()));
+        for tok in tokens.iter() {
+            bump_persistent(
+                &env,
+                &DataKey::OperatorPolicy(epoch, op_id.clone(), gen, tok.clone()),
+            );
+            bump_persistent(&env, &DataKey::OperatorSpend(epoch, op_id.clone(), gen, tok));
+        }
+    }
+
+    /// Permissionlessly extends persistent TTLs for a `W...` virtual sub-account across listed tokens.
+    pub fn extend_sub_ttl(env: Env, mux_id: u64, tokens: Vec<Address>) {
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return;
+        }
+        bump_instance(&env);
+        for tok in tokens.iter() {
+            bump_persistent(&env, &DataKey::SubBalance(mux_id, tok));
         }
     }
 
@@ -784,6 +915,13 @@ impl Mux204 {
             .unwrap_or(false)
     }
 
+    pub fn upgrades_frozen(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::UpgradesFrozen)
+            .unwrap_or(false)
+    }
+
     pub fn signer_epoch(env: Env) -> u64 {
         read_epoch(&env)
     }
@@ -797,12 +935,15 @@ impl Mux204 {
 
     pub fn operator_spent(env: Env, op_id: BytesN<32>, token: Address) -> SpendWindow {
         let epoch = read_epoch(&env);
+        let gen = read_operator_gen(&env, epoch, &op_id);
         env.storage()
             .persistent()
-            .get(&DataKey::OperatorSpend(epoch, op_id, token))
+            .get(&DataKey::OperatorSpend(epoch, op_id, gen, token))
             .unwrap_or(SpendWindow {
                 window_start_ts: 0,
                 spent: 0,
+                last_ledger_seq: 0,
+                spent_in_ledger: 0,
             })
     }
 
@@ -825,6 +966,7 @@ impl CustomAccountInterface for Mux204 {
         auth_contexts: Vec<Context>,
     ) -> Result<(), Self::Error> {
         require_initialized(&env)?;
+        bump_instance(&env);
         let self_addr = env.current_contract_address();
 
         // Strict self-contract-only authorization blocks direct SAC.transfer/approve/burn
@@ -870,14 +1012,16 @@ impl CustomAccountInterface for Mux204 {
                     return Err(Error::HybridRequired);
                 }
                 check_sovereign_contexts(&env, &contexts)?;
+                let key = DataKey::Sovereign(epoch, pq_pk_hash);
                 let signer: PqSignerRecord = env
                     .storage()
                     .persistent()
-                    .get(&DataKey::Sovereign(epoch, pq_pk_hash))
+                    .get(&key)
                     .ok_or(Error::InvalidSigner)?;
                 let ctx = context_bytes(&env, CTX_SOVEREIGN)?;
                 let msg: Bytes = signature_payload.to_bytes().into();
                 verify_ml_dsa(&env, signer.scheme, &signer.pub_key, &msg, &pq_sig, &ctx)?;
+                bump_persistent(&env, &key);
                 Ok(())
             }
             VaultSignature::Hybrid(ed_pk, ed_sig, pq_pk_hash, pq_sig) => {
@@ -885,18 +1029,16 @@ impl CustomAccountInterface for Mux204 {
                     return Err(Error::PqOnlyModeActive);
                 }
                 check_sovereign_contexts(&env, &contexts)?;
-                let ed_ok: bool = env
-                    .storage()
-                    .persistent()
-                    .get(&DataKey::ClassicalSovereign(epoch, ed_pk.clone()))
-                    .unwrap_or(false);
+                let ed_key = DataKey::ClassicalSovereign(epoch, ed_pk.clone());
+                let ed_ok: bool = env.storage().persistent().get(&ed_key).unwrap_or(false);
                 if !ed_ok {
                     return Err(Error::InvalidSigner);
                 }
+                let pq_key = DataKey::Sovereign(epoch, pq_pk_hash);
                 let signer: PqSignerRecord = env
                     .storage()
                     .persistent()
-                    .get(&DataKey::Sovereign(epoch, pq_pk_hash))
+                    .get(&pq_key)
                     .ok_or(Error::InvalidSigner)?;
                 let ctx = context_bytes(&env, CTX_SOVEREIGN)?;
                 verify_hybrid_and(
@@ -909,15 +1051,17 @@ impl CustomAccountInterface for Mux204 {
                     &signature_payload,
                     &ctx,
                 )?;
+                bump_persistent(&env, &ed_key);
+                bump_persistent(&env, &pq_key);
                 Ok(())
             }
             VaultSignature::ColdRecoveryWitness(scheme, raw_pk, pq_sig) => {
                 if contexts.len() != 1 {
                     return Err(Error::UnauthorizedContext);
                 }
-                let fn_name = &contexts.get(0).unwrap().fn_name;
-                if *fn_name != Symbol::new(&env, "execute_cold_recovery")
-                    && *fn_name != Symbol::new(&env, "activate_pq_only_mode")
+                let first_ctx = contexts.get(0).ok_or(Error::UnauthorizedContext)?;
+                if first_ctx.fn_name != Symbol::new(&env, "execute_cold_recovery")
+                    && first_ctx.fn_name != Symbol::new(&env, "activate_pq_only_mode")
                 {
                     return Err(Error::UnauthorizedContext);
                 }
@@ -958,10 +1102,24 @@ fn require_sac(token: &Address) -> Result<(), Error> {
     Ok(())
 }
 
+fn require_non_zero_32(bytes: &BytesN<32>) -> Result<(), Error> {
+    if bytes.to_array() == [0u8; 32] {
+        return Err(Error::ZeroKeyOrHashNotAllowed);
+    }
+    Ok(())
+}
+
 fn read_epoch(env: &Env) -> u64 {
     env.storage()
         .instance()
         .get(&DataKey::SignerEpoch)
+        .unwrap_or(0)
+}
+
+fn read_operator_gen(env: &Env, epoch: u64, op_id: &BytesN<32>) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::OperatorGen(epoch, op_id.clone()))
         .unwrap_or(0)
 }
 
@@ -972,6 +1130,21 @@ fn read_total_allocated(env: &Env, token: &Address) -> i128 {
         .unwrap_or(0)
 }
 
+fn adaptive_ttl(env: &Env) -> Option<(u32, u32)> {
+    let max_ext = env.storage().max_ttl().saturating_sub(1);
+    if max_ext == 0 {
+        return None;
+    }
+    let target = TARGET_TTL_LEDGERS.min(max_ext);
+    Some((target / 2, target))
+}
+
+fn bump_instance(env: &Env) {
+    if let Some((threshold, extend_to)) = adaptive_ttl(env) {
+        env.storage().instance().extend_ttl(threshold, extend_to);
+    }
+}
+
 fn set_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
     env: &Env,
     key: &DataKey,
@@ -979,7 +1152,18 @@ fn set_persistent<V: soroban_sdk::IntoVal<Env, soroban_sdk::Val>>(
 ) {
     let pers = env.storage().persistent();
     pers.set(key, val);
-    pers.extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND);
+    if let Some((threshold, extend_to)) = adaptive_ttl(env) {
+        pers.extend_ttl(key, threshold, extend_to);
+    }
+}
+
+fn bump_persistent(env: &Env, key: &DataKey) {
+    let pers = env.storage().persistent();
+    if pers.has(key) {
+        if let Some((threshold, extend_to)) = adaptive_ttl(env) {
+            pers.extend_ttl(key, threshold, extend_to);
+        }
+    }
 }
 
 fn credit_sub_account(env: &Env, mux_id: u64, token: &Address, amount: i128) -> Result<(), Error> {
@@ -1009,8 +1193,60 @@ fn debit_sub_account(env: &Env, mux_id: u64, token: &Address, amount: i128) -> R
         return Err(Error::InsolventPool);
     }
 
-    set_persistent(env, &sub_key, &(prev_sub - amount));
-    set_persistent(env, &total_key, &(prev_total - amount));
+    let next_sub = prev_sub
+        .checked_sub(amount)
+        .ok_or(Error::InsufficientSubBalance)?;
+    if next_sub == 0 {
+        env.storage().persistent().remove(&sub_key);
+    } else {
+        set_persistent(env, &sub_key, &next_sub);
+    }
+
+    let next_total = prev_total
+        .checked_sub(amount)
+        .ok_or(Error::InsolventPool)?;
+    if next_total == 0 {
+        env.storage().persistent().remove(&total_key);
+    } else {
+        set_persistent(env, &total_key, &next_total);
+    }
+    Ok(())
+}
+
+fn move_sub_balance(
+    env: &Env,
+    from_mux_id: u64,
+    to_mux_id: u64,
+    token: &Address,
+    amount: i128,
+) -> Result<(), Error> {
+    if amount <= 0 {
+        return Err(Error::InvalidAmount);
+    }
+    if from_mux_id == to_mux_id {
+        return Err(Error::SameSubAccount);
+    }
+    require_sac(token)?;
+
+    let from_key = DataKey::SubBalance(from_mux_id, token.clone());
+    let from_bal: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
+    if from_bal < amount {
+        return Err(Error::InsufficientSubBalance);
+    }
+
+    let to_key = DataKey::SubBalance(to_mux_id, token.clone());
+    let to_bal: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
+    let new_to = to_bal.checked_add(amount).ok_or(Error::Overflow)?;
+
+    let next_from = from_bal
+        .checked_sub(amount)
+        .ok_or(Error::InsufficientSubBalance)?;
+    if next_from == 0 {
+        env.storage().persistent().remove(&from_key);
+    } else {
+        set_persistent(env, &from_key, &next_from);
+    }
+    set_persistent(env, &to_key, &new_to);
     Ok(())
 }
 
@@ -1051,12 +1287,16 @@ fn check_sovereign_contexts(env: &Env, contexts: &Vec<ContractContext>) -> Resul
         Symbol::new(env, "set_operator"),
         Symbol::new(env, "revoke_operator"),
         Symbol::new(env, "set_operator_policy"),
+        Symbol::new(env, "remove_operator_policy"),
         Symbol::new(env, "set_reconciler"),
         Symbol::new(env, "activate_pq_only_mode"),
         Symbol::new(env, "propose_cold_rotation"),
         Symbol::new(env, "execute_cold_rotation"),
         Symbol::new(env, "cancel_cold_rotation"),
-        Symbol::new(env, "upgrade"),
+        Symbol::new(env, "propose_upgrade"),
+        Symbol::new(env, "execute_upgrade"),
+        Symbol::new(env, "cancel_upgrade"),
+        Symbol::new(env, "freeze_upgrades"),
     ];
     for c in contexts.iter() {
         if !allowed.contains(&c.fn_name) {
@@ -1081,34 +1321,38 @@ fn check_operator_auth(
     if contexts.len() != 1 {
         return Err(Error::MultiContextForbiddenForOperator);
     }
-    let c = contexts.get(0).unwrap();
+    let c = contexts.get(0).ok_or(Error::UnauthorizedContext)?;
     if c.fn_name != Symbol::new(env, "withdraw_from_sub") || c.args.len() != 4 {
         return Err(Error::UnauthorizedContext);
     }
 
+    let op_key_storage = DataKey::Operator(epoch, op_id.clone());
     let op_key: OperatorKey = env
         .storage()
         .persistent()
-        .get(&DataKey::Operator(epoch, op_id.clone()))
+        .get(&op_key_storage)
         .ok_or(Error::InvalidSigner)?;
     if op_key.scheme != expected_scheme {
         return Err(Error::InvalidSigner);
     }
 
-    let token = Address::try_from_val(env, &c.args.get(1).unwrap())
-        .map_err(|_| Error::UnauthorizedContext)?;
-    let to = MuxedAddress::try_from_val(env, &c.args.get(2).unwrap())
-        .map_err(|_| Error::UnauthorizedContext)?;
+    let arg_tok = c.args.get(1).ok_or(Error::UnauthorizedContext)?;
+    let arg_to = c.args.get(2).ok_or(Error::UnauthorizedContext)?;
+    let arg_amt = c.args.get(3).ok_or(Error::UnauthorizedContext)?;
+
+    let token = Address::try_from_val(env, &arg_tok).map_err(|_| Error::UnauthorizedContext)?;
+    let to = MuxedAddress::try_from_val(env, &arg_to).map_err(|_| Error::UnauthorizedContext)?;
     if &to.address() == self_addr {
         return Err(Error::SelfTransferNotAllowed);
     }
-    let amount =
-        i128::try_from_val(env, &c.args.get(3).unwrap()).map_err(|_| Error::UnauthorizedContext)?;
+    let amount = i128::try_from_val(env, &arg_amt).map_err(|_| Error::UnauthorizedContext)?;
 
+    let gen = read_operator_gen(env, epoch, &op_id);
+    let policy_key = DataKey::OperatorPolicy(epoch, op_id.clone(), gen, token.clone());
     let policy: OperatorPolicy = env
         .storage()
         .persistent()
-        .get(&DataKey::OperatorPolicy(epoch, op_id.clone(), token.clone()))
+        .get(&policy_key)
         .ok_or(Error::OperatorTokenNotAllowed)?;
 
     let now = env.ledger().timestamp();
@@ -1116,7 +1360,7 @@ fn check_operator_auth(
         return Err(Error::OperatorExpired);
     }
 
-    let spend_key = DataKey::OperatorSpend(epoch, op_id, token);
+    let spend_key = DataKey::OperatorSpend(epoch, op_id, gen, token);
     let prev_spend: SpendWindow = env
         .storage()
         .persistent()
@@ -1124,7 +1368,23 @@ fn check_operator_auth(
         .unwrap_or(SpendWindow {
             window_start_ts: 0,
             spent: 0,
+            last_ledger_seq: 0,
+            spent_in_ledger: 0,
         });
+
+    let ledger_seq = env.ledger().sequence();
+    let prev_ledger_spent = if prev_spend.last_ledger_seq == ledger_seq {
+        prev_spend.spent_in_ledger
+    } else {
+        0_i128
+    };
+    let next_ledger_spent = prev_ledger_spent
+        .checked_add(amount)
+        .ok_or(Error::Overflow)?;
+    if next_ledger_spent > policy.per_tx_cap {
+        return Err(Error::PerTxCapExceeded);
+    }
+
     let (new_start, new_spent) = check_and_advance_window(
         now,
         prev_spend.window_start_ts,
@@ -1134,7 +1394,7 @@ fn check_operator_auth(
         policy.daily_cap,
     )?;
 
-    // Verify cryptography BEFORE mutating spend state.
+    // Verify cryptography BEFORE mutating spend state or extending persistent TTLs.
     let msg: Bytes = payload.to_bytes().into();
     match expected_scheme {
         OperatorScheme::Ed25519 => {
@@ -1149,12 +1409,16 @@ fn check_operator_auth(
         }
     }
 
+    bump_persistent(env, &op_key_storage);
+    bump_persistent(env, &policy_key);
     set_persistent(
         env,
         &spend_key,
         &SpendWindow {
             window_start_ts: new_start,
             spent: new_spent,
+            last_ledger_seq: ledger_seq,
+            spent_in_ledger: next_ledger_spent,
         },
     );
     Ok(())

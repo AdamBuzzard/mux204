@@ -35,8 +35,18 @@ jobs:
       - name: Run clippy across all workspace targets
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Install verified Stellar CLI v30.0.1
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz -o /tmp/stellar-cli.tar.gz
+          echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/stellar-bin
+          tar -xzf /tmp/stellar-cli.tar.gz -C /tmp/stellar-bin
+          BIN=$(find /tmp/stellar-bin -type f -name stellar | head -n 1)
+          sudo install -m 0755 "$BIN" /usr/local/bin/stellar
+          stellar --version
+
       - name: Build Protocol 30 wasm32v1-none contract
-        run: cargo build --release --target wasm32v1-none -p mux204
+        run: stellar contract build --package mux204 --meta source_repo=github:AdamBuzzard/mux204
 
       - name: Verify contract WASM binary size limit
         run: |

@@ -69,11 +69,18 @@ export function getMlDsaAlg(scheme) {
  */
 export function keygenMlDsa(scheme, seed32) {
   const alg = getMlDsaAlg(scheme);
+  const generatedSeed = seed32 === undefined;
   const seed = seed32 ?? globalThis.crypto.getRandomValues(new Uint8Array(32));
   if (!(seed instanceof Uint8Array) || seed.length !== 32) {
     throw new TypeError("seed32 must be a 32-byte Uint8Array");
   }
-  return alg.keygen(seed);
+  try {
+    return alg.keygen(seed);
+  } finally {
+    if (generatedSeed) {
+      seed.fill(0);
+    }
+  }
 }
 
 /**

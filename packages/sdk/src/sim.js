@@ -120,17 +120,22 @@ function buildSimulationError(passLabel, sim) {
 }
 
 function isRetryableTransportError(err) {
+  if (err?.name === "AbortError" || err?.name === "TimeoutError") {
+    return true;
+  }
   const status = err?.status ?? err?.response?.status;
   if (status === 429 || (typeof status === "number" && status >= 500)) {
     return true;
   }
   const msg = String(err?.message ?? err ?? "");
-  return /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|429|50[234]/i.test(msg);
+  return /abort|timeout|load failed|fetch|network|ECONNRESET|ETIMEDOUT|ENOTFOUND|429|50[0234]/i.test(
+    msg,
+  );
 }
 
 /**
- * Wraps multiple Soroban RPC URLs behind a Proxy implementing `rpc.Server` methods
- * with sequential failover on transient network, timeout, 429, or 5xx failures.
+ * Wraps one or more Soroban RPC URLs behind a Proxy implementing `rpc.Server` methods
+ * with default HTTP timeout + backoff retry/failover on transient 429, 5xx, or network errors.
  * @param {string[]} urls
  * @param {object} [opts]
  */
@@ -138,7 +143,9 @@ export function createFailoverRpcServer(urls, opts = {}) {
   if (!Array.isArray(urls) || urls.length === 0) {
     throw new TypeError("urls must contain at least one Soroban RPC URL");
   }
-  const servers = urls.map((u) => new rpc.Server(u, opts));
+  const resolvedOpts = { timeout: 20_000, ...opts };
+  const servers = urls.map((u) => new rpc.Server(u, resolvedOpts));
+  const maxAttempts = Math.max(servers.length, 3);
   let activeIdx = 0;
 
   return new Proxy(servers[0], {
@@ -147,10 +154,13 @@ export function createFailoverRpcServer(urls, opts = {}) {
       if (typeof sample !== "function") {
         return sample;
       }
+      if (prop === "toString" || prop === "valueOf" || typeof prop === "symbol") {
+        return sample.bind(servers[activeIdx]);
+      }
       return async (...args) => {
         let lastErr;
-        for (let offset = 0; offset < servers.length; offset++) {
-          const idx = (activeIdx + offset) % servers.length;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const idx = (activeIdx + attempt) % servers.length;
           const srv = servers[idx];
           try {
             const res = await srv[prop](...args);
@@ -158,9 +168,11 @@ export function createFailoverRpcServer(urls, opts = {}) {
             return res;
           } catch (err) {
             lastErr = err;
-            if (!isRetryableTransportError(err) || offset === servers.length - 1) {
+            if (!isRetryableTransportError(err) || attempt === maxAttempts - 1) {
               throw err;
             }
+            const delayMs = 300 * 2 ** Math.min(attempt, 2);
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
           }
         }
         throw lastErr;
@@ -234,8 +246,11 @@ export async function prepareAndSignPqTransaction({
     );
   }
 
+  if (!Number.isInteger(expirationLeadLedgers) || expirationLeadLedgers <= 0) {
+    throw new RangeError("expirationLeadLedgers must be a positive integer");
+  }
   const validUntilLedger = Number(sim1.latestLedger) + Number(expirationLeadLedgers);
-  if (!Number.isFinite(validUntilLedger) || validUntilLedger <= 0) {
+  if (!Number.isFinite(validUntilLedger) || validUntilLedger <= 0 || validUntilLedger > 0xffff_ffff) {
     throw new Error(`Invalid signatureExpirationLedger computed: ${validUntilLedger}`);
   }
 
@@ -245,14 +260,18 @@ export async function prepareAndSignPqTransaction({
 
   onStage?.("sign_start");
   const signStartMs = globalThis.performance?.now?.() ?? Date.now();
-  const signedAuth = await Promise.all(
-    recordedAuth.map(async (entry) => {
-      const credAddr = getCredentialAddress(entry);
-      if (credAddr === null) {
-        return entry;
-      }
-      if (credAddr === vaultContractId) {
-        return authorizeEntry(
+  const signedAuth = [];
+  let matchedVaultEntries = 0;
+  for (const entry of recordedAuth) {
+    const credAddr = getCredentialAddress(entry);
+    if (credAddr === null) {
+      signedAuth.push(entry);
+      continue;
+    }
+    if (credAddr === vaultContractId) {
+      matchedVaultEntries += 1;
+      signedAuth.push(
+        await authorizeEntry(
           entry,
           async (preimage, payload32) => {
             const res = await signPayload(payload32, { entry, preimage });
@@ -263,23 +282,29 @@ export async function prepareAndSignPqTransaction({
           },
           validUntilLedger,
           networkPassphrase,
-        );
-      }
-      const extraSigner = signerMap.get(credAddr);
-      if (extraSigner) {
-        return authorizeEntry(entry, extraSigner, validUntilLedger, networkPassphrase);
-      }
-      return entry;
-    }),
-  );
+        ),
+      );
+      continue;
+    }
+    const extraSigner = signerMap.get(credAddr);
+    if (extraSigner) {
+      signedAuth.push(
+        await authorizeEntry(entry, extraSigner, validUntilLedger, networkPassphrase),
+      );
+      continue;
+    }
+    signedAuth.push(entry);
+  }
+  if (matchedVaultEntries === 0) {
+    throw new Error(`No Soroban authorization entries matched vaultContractId ${vaultContractId}`);
+  }
   const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - signStartMs).toFixed(2));
   onStage?.("sign_done", { signMs });
 
   // CRITICAL: Omit `sorobanData` when building `signedTx` so `assembleTransaction(signedTx, sim2)`
-  // never subtracts `sim1.resourceFee` from the caller's inclusion fee (`[CRIT-01]`).
+  // never subtracts prior `resourceFee` from caller inclusion fee (`[CRIT-01]`).
   const invokeOp = tx.operations[invokeIdx];
   const signedTx = TransactionBuilder.cloneFrom(tx, {
-    fee: tx.fee,
     networkPassphrase,
   })
     .clearOperations()

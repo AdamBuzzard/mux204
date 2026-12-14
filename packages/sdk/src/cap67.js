@@ -130,6 +130,9 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
   if (!evt || evt.inSuccessfulContractCall === false) {
     return { accepted: false, reason: "FAILED_CONTRACT_CALL" };
   }
+  if (evt.type !== undefined && evt.type !== "contract") {
+    return { accepted: false, reason: "NON_CONTRACT_EVENT" };
+  }
 
   const sacContractId = normalizeContractId(evt.contractId);
   if (!sacContractId || !allowlist.has(sacContractId)) {
@@ -145,7 +148,7 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
 
   try {
     topics = (evt.topic ?? []).map(decodeScVal);
-    if (topics.length < 2) {
+    if (topics.length < 3) {
       return { accepted: false, reason: "MISSING_TOPICS" };
     }
 
@@ -153,7 +156,7 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
     let toScVal = null;
 
     if (eventName === "transfer") {
-      if (topics.length < 3) {
+      if (topics.length !== 4) {
         return { accepted: false, reason: "MALFORMED_TRANSFER_TOPICS" };
       }
       from = Address.fromScVal(topics[1]).toString();
@@ -162,6 +165,9 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
       }
       toScVal = topics[2];
     } else if (eventName === "mint") {
+      if (topics.length !== 3) {
+        return { accepted: false, reason: "MALFORMED_MINT_TOPICS" };
+      }
       toScVal = topics[1];
     } else {
       return { accepted: false, reason: "IGNORED_EVENT_TYPE" };
@@ -182,12 +188,20 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
       return { accepted: false, reason: "MISSING_MUXED_ID" };
     }
 
-    muxId = BigInt(valNative.to_muxed_id);
+    const rawMux = valNative.to_muxed_id;
+    if (typeof rawMux !== "bigint" && !(typeof rawMux === "number" && Number.isSafeInteger(rawMux))) {
+      return { accepted: false, reason: "MALFORMED_EVENT" };
+    }
+    muxId = BigInt(rawMux);
     if (muxId < 0n || muxId > MAX_U64) {
       return { accepted: false, reason: "MUX_ID_OUT_OF_RANGE" };
     }
 
-    amount = BigInt(valNative.amount);
+    const rawAmt = valNative.amount;
+    if (typeof rawAmt !== "bigint" && !(typeof rawAmt === "number" && Number.isSafeInteger(rawAmt))) {
+      return { accepted: false, reason: "MALFORMED_EVENT" };
+    }
+    amount = BigInt(rawAmt);
     if (amount <= 0n) {
       return { accepted: false, reason: "NON_POSITIVE_AMOUNT" };
     }
@@ -238,7 +252,7 @@ export async function parseCap67DepositEvents(events, { vaultContractId, allowed
 
 /**
  * Builds Soroban RPC `getEvents` filters matching CAP-0067 `transfer` and `mint`
- * deposits targeting `vaultContractId` across `allowedSacIds`.
+ * deposits targeting `vaultContractId` across `allowedSacIds` (chunked at max 5 contractIds per RPC limit).
  */
 export function buildCap67DepositFilters({ vaultContractId, allowedSacIds }) {
   if (!StrKey.isValidContract(vaultContractId)) {
@@ -251,8 +265,14 @@ export function buildCap67DepositFilters({ vaultContractId, allowedSacIds }) {
   const toXdr = Address.fromString(vaultContractId).toScVal().toXdr("base64");
   const transferXdr = xdr.ScVal.scvSymbol("transfer").toXdr("base64");
   const mintXdr = xdr.ScVal.scvSymbol("mint").toXdr("base64");
-  return [
-    { type: "contract", contractIds, topics: [[transferXdr, "*", toXdr, "**"]] },
-    { type: "contract", contractIds, topics: [[mintXdr, toXdr, "**"]] },
-  ];
+
+  const filters = [];
+  for (let i = 0; i < contractIds.length; i += 5) {
+    const chunk = contractIds.slice(i, i + 5);
+    filters.push(
+      { type: "contract", contractIds: chunk, topics: [[transferXdr, "*", toXdr, "**"]] },
+      { type: "contract", contractIds: chunk, topics: [[mintXdr, toXdr, "**"]] },
+    );
+  }
+  return filters;
 }

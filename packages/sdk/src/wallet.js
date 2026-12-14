@@ -1,4 +1,4 @@
-import { BASE_FEE, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
+import { Account, BASE_FEE, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
 import { prepareAndSignPqTransaction } from "./sim.js";
 import { bytesToHex } from "./utils.js";
 
@@ -31,13 +31,16 @@ export async function submitOperations(
     pollIntervalMs = 1500,
     pollTimeoutMs = 30000,
     expirationLeadLedgers = 100,
+    onStage,
   },
 ) {
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new TypeError("operations must be a non-empty array of Operations or base64 XDR strings");
   }
 
-  const builder = new TransactionBuilder(sourceAccount, {
+  // Clone sourceAccount so retries/failures never advance caller's sequence counter out-of-band.
+  const clonedSource = new Account(sourceAccount.accountId(), sourceAccount.sequenceNumber());
+  const builder = new TransactionBuilder(clonedSource, {
     fee: String(baseFee),
     networkPassphrase,
   });
@@ -58,6 +61,7 @@ export async function submitOperations(
       feePayerKeypair,
       networkPassphrase,
       expirationLeadLedgers,
+      onStage,
     });
     txToSubmit = prepared.tx;
   } else if (feePayerKeypair) {

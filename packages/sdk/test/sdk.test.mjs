@@ -186,6 +186,7 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
       xdr.ScVal.scvSymbol("transfer"),
       Address.fromString(sender).toScVal(),
       Address.fromString(cVault).toScVal(),
+      xdr.ScVal.scvString("native"),
     ],
     value: makeMapVal(5_000_000n, 1042n),
   };
@@ -195,11 +196,27 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
     txHash: "bb".repeat(32),
     ledger: 101,
     contractId: sacId,
-    topic: [xdr.ScVal.scvSymbol("mint"), Address.fromString(cVault).toScVal()],
+    topic: [
+      xdr.ScVal.scvSymbol("mint"),
+      Address.fromString(cVault).toScVal(),
+      xdr.ScVal.scvString("TUSD"),
+    ],
     value: makeMapVal(7_500_000n, 9999n),
   };
 
+  const legacyMintEvt = {
+    ...mintEvt,
+    topic: [
+      xdr.ScVal.scvSymbol("mint"),
+      Address.fromString(sender).toScVal(),
+      Address.fromString(cVault).toScVal(),
+      xdr.ScVal.scvString("TUSD"),
+    ],
+  };
+
   const cases = [
+    [{ ...transferEvt, type: "diagnostic" }, "NON_CONTRACT_EVENT"],
+    [legacyMintEvt, "MALFORMED_MINT_TOPICS"],
     [{ ...transferEvt, contractId: fakeSacId }, "UNTRUSTED_CONTRACT_ID"],
     [{ ...transferEvt, inSuccessfulContractCall: false }, "FAILED_CONTRACT_CALL"],
     [
@@ -209,9 +226,26 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
           xdr.ScVal.scvSymbol("transfer"),
           Address.fromString(cVault).toScVal(),
           Address.fromString(cVault).toScVal(),
+          xdr.ScVal.scvString("native"),
         ],
       },
       "SELF_TRANSFER",
+    ],
+    [
+      {
+        ...transferEvt,
+        value: xdr.ScVal.scvMap([
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("amount"),
+            val: xdr.ScVal.scvString("100"),
+          }),
+          new xdr.ScMapEntry({
+            key: xdr.ScVal.scvSymbol("to_muxed_id"),
+            val: xdr.ScVal.scvString(""),
+          }),
+        ]),
+      },
+      "MALFORMED_EVENT",
     ],
     [{ ...transferEvt, txHash: "" }, "MISSING_TX_HASH"],
     [{ ...transferEvt, id: "" }, "MISSING_EVENT_ID"],
@@ -229,7 +263,7 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
 
   // Batch continues cleanly even with poisoned malformed event inside
   const valid = await parseCap67DepositEvents(
-    [transferEvt, cases[5][0], mintEvt, cases[0][0]],
+    [transferEvt, cases[8][0], mintEvt, cases[2][0]],
     { vaultContractId: cVault, allowedSacIds: [sacId] },
   );
   assert.equal(valid.length, 2);
@@ -246,9 +280,11 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
 
   const filters = buildCap67DepositFilters({
     vaultContractId: cVault,
-    allowedSacIds: [sacId],
+    allowedSacIds: [sacId, sacId, sacId, sacId, sacId, fakeSacId],
   });
-  assert.equal(filters.length, 2);
+  assert.equal(filters.length, 4);
+  assert.equal(filters[0].contractIds.length, 5);
+  assert.equal(filters[2].contractIds.length, 1);
   assert.equal(filters[0].topics[0][1], "*");
   assert.equal(filters[1].topics[0][2], "**");
 });
@@ -545,11 +581,37 @@ test("sim.js preserves high inclusion fees, catches restorePreamble, supports de
 
   const failover = createFailoverRpcServer(["https://rpc1.example", "https://rpc2.example"]);
   assert.equal(typeof failover.simulateTransaction, "function");
+
+  await assert.rejects(
+    () =>
+      prepareAndSignPqTransaction({
+        server: mockServer,
+        tx,
+        vaultContractId: vaultId,
+        signPayload: () => xdr.ScVal.scvVoid(),
+        networkPassphrase: Networks.TESTNET,
+        expirationLeadLedgers: 0,
+      }),
+    /positive integer/,
+  );
+
+  await assert.rejects(
+    () =>
+      prepareAndSignPqTransaction({
+        server: mockServer,
+        tx,
+        vaultContractId: "CDOT3ABZIZ42C43HIVMHMOLDY6T7PKHTTZQYS5POBAPCZKVVD4Y3EW57",
+        signPayload: () => xdr.ScVal.scvVoid(),
+        networkPassphrase: Networks.TESTNET,
+      }),
+    /matched vaultContractId/,
+  );
 });
 
-test("Draft SEP-43 submitOperations returns unknown on timeout and retryable on TRY_AGAIN_LATER", async () => {
+test("Draft SEP-43 submitOperations returns unknown on timeout, retryable on TRY_AGAIN_LATER, and never mutates sourceAccount seq", async () => {
   const kp = Keypair.random();
   const opB64 = Operation.bumpSequence({ bumpTo: "105" }).toXdr("base64");
+  const callerAcc = new Account(kp.publicKey(), "100");
 
   const unknownRes = await submitOperations([opB64], {
     server: {
@@ -557,12 +619,13 @@ test("Draft SEP-43 submitOperations returns unknown on timeout and retryable on 
         throw new Error("RPC network timeout");
       },
     },
-    sourceAccount: new Account(kp.publicKey(), "100"),
+    sourceAccount: callerAcc,
     feePayerKeypair: kp,
     networkPassphrase: Networks.TESTNET,
   });
   assert.equal(unknownRes.status, "unknown");
   assert.match(unknownRes.txHash, /^[0-9a-f]{64}$/);
+  assert.equal(callerAcc.sequenceNumber(), "100");
 
   const retryRes = await submitOperations([opB64], {
     server: {

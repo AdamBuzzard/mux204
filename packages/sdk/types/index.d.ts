@@ -180,6 +180,7 @@ export interface SubmitOperationsOptions {
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   expirationLeadLedgers?: number;
+  onStage?: PrepareAndSignOptions["onStage"];
 }
 
 export function submitOperations(

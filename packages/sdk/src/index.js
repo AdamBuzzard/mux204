@@ -20,6 +20,7 @@ export {
 } from "./mldsa.js";
 
 export {
+  MUX204_ERROR_NAMES,
   RestoreRequiredError,
   createFailoverRpcServer,
   extractContractErrorCode,

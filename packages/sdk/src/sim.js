@@ -10,6 +10,52 @@ import {
 import { bytesToHex } from "./utils.js";
 
 /**
+ * Deterministic `Mux204` contract error code table (`crates/mux204/src/types.rs`).
+ */
+export const MUX204_ERROR_NAMES = Object.freeze({
+  1: "AlreadyInitialized",
+  2: "NotInitialized",
+  3: "UnauthorizedContext",
+  4: "DirectExternalCallForbidden",
+  5: "MultiContextForbiddenForOperator",
+  6: "InvalidSigner",
+  7: "InvalidSignature",
+  8: "PqOnlyModeActive",
+  9: "HybridRequired",
+  10: "SovereignRequired",
+  11: "OperatorExpired",
+  12: "OperatorTokenNotAllowed",
+  13: "PerTxCapExceeded",
+  14: "DailyCapExceeded",
+  15: "InvalidAmount",
+  16: "InvalidDeposit",
+  17: "InvalidMuxTarget",
+  18: "MissingMuxId",
+  19: "UnsupportedToken",
+  20: "FeeOnTransferNotSupported",
+  21: "InsufficientSubBalance",
+  22: "InsolventPool",
+  23: "SelfTransferNotAllowed",
+  24: "AlreadyAttributed",
+  25: "ColdRotationNotPending",
+  26: "ColdRotationTimelocked",
+  27: "CannotRemoveLastSovereign",
+  28: "InvalidKeyLength",
+  29: "InvalidSigLength",
+  30: "InvalidContextLength",
+  31: "InvalidColdHash",
+  32: "Overflow",
+  33: "InvalidClawbackReconcile",
+  34: "ReconcilerBlockedInPqMode",
+  35: "SameSubAccount",
+  36: "UpgradeNotPending",
+  37: "UpgradeTimelocked",
+  38: "UpgradesFrozen",
+  39: "ZeroKeyOrHashNotAllowed",
+  40: "InvalidCapRange",
+});
+
+/**
  * Thrown when Soroban RPC reports archived ledger footprint entries requiring
  * `restoreFootprint` before transaction execution can succeed.
  */
@@ -47,6 +93,30 @@ function getCredentialSignature(entry) {
 function buildDiagnosticDetail(sim) {
   const diag = sim?.events ?? [];
   return diag.length > 0 ? ` (${diag.length} diagnostic events)` : "";
+}
+
+function buildSimulationError(passLabel, sim) {
+  let code = extractContractErrorCode(sim?.events ?? []);
+  if (code === null && typeof sim?.error === "string") {
+    const match = /Error\(Contract,\s*#(\d+)\)/.exec(sim.error);
+    if (match) {
+      code = Number(match[1]);
+    }
+  }
+  const codeName = code !== null ? (MUX204_ERROR_NAMES[code] ?? null) : null;
+  const codeSuffix =
+    code !== null ? ` [Error(Contract, #${code}${codeName ? ` ${codeName}` : ""})]` : "";
+  const err = new Error(
+    `${passLabel} rejected: ${sim?.error ?? "unknown error"}${codeSuffix}${buildDiagnosticDetail(sim)}`,
+  );
+  err.simulationPass = passLabel.startsWith("Pass 1") ? 1 : 2;
+  err.rawHostError = sim?.error ?? "";
+  err.diagnosticEventsCount = (sim?.events ?? []).length;
+  if (code !== null) {
+    err.contractErrorCode = code;
+    err.contractErrorName = codeName;
+  }
+  return err;
 }
 
 function isRetryableTransportError(err) {
@@ -141,6 +211,7 @@ export async function prepareAndSignPqTransaction({
   feePayerKeypair,
   networkPassphrase,
   expirationLeadLedgers = 100,
+  onStage,
 }) {
   if (!server || !tx || !vaultContractId || typeof signPayload !== "function") {
     throw new TypeError("server, tx, vaultContractId, and signPayload are required");
@@ -151,9 +222,10 @@ export async function prepareAndSignPqTransaction({
     throw new TypeError("Transaction must contain exactly one invokeHostFunction operation");
   }
 
+  onStage?.("pass1_start");
   const sim1 = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim1)) {
-    throw new Error(`Pass 1 recording simulation failed: ${sim1.error}`);
+    throw buildSimulationError("Pass 1 recording simulation", sim1);
   }
   if (rpc.Api.isSimulationRestore(sim1)) {
     throw new RestoreRequiredError(
@@ -169,7 +241,10 @@ export async function prepareAndSignPqTransaction({
 
   const signerMap = new Map(extraSigners.map((s) => [s.address, s.signer]));
   const recordedAuth = sim1.result?.auth ?? [];
+  onStage?.("pass1_done", { latestLedger: Number(sim1.latestLedger), authCount: recordedAuth.length });
 
+  onStage?.("sign_start");
+  const signStartMs = globalThis.performance?.now?.() ?? Date.now();
   const signedAuth = await Promise.all(
     recordedAuth.map(async (entry) => {
       const credAddr = getCredentialAddress(entry);
@@ -197,6 +272,8 @@ export async function prepareAndSignPqTransaction({
       return entry;
     }),
   );
+  const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - signStartMs).toFixed(2));
+  onStage?.("sign_done", { signMs });
 
   // CRITICAL: Omit `sorobanData` when building `signedTx` so `assembleTransaction(signedTx, sim2)`
   // never subtracts `sim1.resourceFee` from the caller's inclusion fee (`[CRIT-01]`).
@@ -217,17 +294,10 @@ export async function prepareAndSignPqTransaction({
 
   // Pass 2 uses public `simulateTransaction(..., undefined, "enforce")` so Soroban Host
   // runs the full WASM `__check_auth` & ML-DSA verify path and returns accurate resources.
+  onStage?.("pass2_start");
   const sim2 = await server.simulateTransaction(signedTx, undefined, "enforce");
   if (rpc.Api.isSimulationError(sim2)) {
-    const code = extractContractErrorCode(sim2.events);
-    const codeSuffix = code !== null ? ` [Error(Contract, #${code})]` : "";
-    const err = new Error(
-      `Pass 2 enforcing simulation rejected signature/auth: ${sim2.error}${codeSuffix}${buildDiagnosticDetail(sim2)}`,
-    );
-    if (code !== null) {
-      err.contractErrorCode = code;
-    }
-    throw err;
+    throw buildSimulationError("Pass 2 enforcing simulation", sim2);
   }
   if (rpc.Api.isSimulationRestore(sim2)) {
     throw new RestoreRequiredError(
@@ -261,18 +331,26 @@ export async function prepareAndSignPqTransaction({
   const builtSorobanData = sim2.transactionData.build();
   const resources = builtSorobanData.resources;
   const rawXdrBytes = finalTx.toEnvelope().toXdr();
+  const cpuInstructions = Number(resources.instructions);
+  const minResourceFee = Number(sim2.minResourceFee);
+  onStage?.("pass2_done", {
+    cpuInstructions,
+    txBytes: rawXdrBytes.length,
+    minResourceFee,
+  });
 
   return {
     tx: finalTx,
     txHash: bytesToHex(finalTx.hash()),
     xdrBase64: finalTx.toXDR("base64"),
-    cpuInstructions: Number(resources.instructions),
+    cpuInstructions,
     diskReadBytes: Number(resources.diskReadBytes),
     writeBytes: Number(resources.writeBytes),
-    minResourceFee: Number(sim2.minResourceFee),
+    minResourceFee,
     totalFeeStroops: Number(finalTx.fee),
     txBytes: rawXdrBytes.length,
     validUntilLedger,
+    signMs,
     sim1,
     sim2,
   };

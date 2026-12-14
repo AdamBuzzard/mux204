@@ -57,6 +57,8 @@ export function encodeColdRecoveryWitnessSig(
   pqSig: Uint8Array,
 ): xdr.ScVal;
 
+export const MUX204_ERROR_NAMES: Readonly<Record<number, string>>;
+
 export class RestoreRequiredError extends Error {
   restorePreamble: rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"];
   constructor(
@@ -85,6 +87,7 @@ export interface PrepareAndSignOptions {
   feePayerKeypair?: Keypair;
   networkPassphrase: string;
   expirationLeadLedgers?: number;
+  onStage?: (stage: string, detail?: Record<string, unknown>) => void;
 }
 
 export interface PreparedPqTransaction {
@@ -98,6 +101,7 @@ export interface PreparedPqTransaction {
   totalFeeStroops: number;
   txBytes: number;
   validUntilLedger: number;
+  signMs: number;
   sim1: rpc.Api.SimulateTransactionSuccessResponse;
   sim2: rpc.Api.SimulateTransactionSuccessResponse;
 }
@@ -114,6 +118,10 @@ export function decodeMuxedContractAddress(wAddress: string): {
   contractId: string;
   muxId: bigint;
   versionByte: number;
+  versionPrefix: "W";
+  crc16Hex: string;
+  contractIdHex: string;
+  muxIdHex: string;
   rawPayloadBytes: Uint8Array;
 };
 

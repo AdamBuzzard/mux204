@@ -19,6 +19,7 @@ import {
   CTX_OPERATOR,
   CTX_SOVEREIGN,
   ML_DSA_SIZES,
+  MUX204_ERROR_NAMES,
   PQ_SCHEME,
   RestoreRequiredError,
   buildCap67DepositFilters,
@@ -152,6 +153,11 @@ test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed reje
   const decoded = decodeMuxedContractAddress(wAddr);
   assert.equal(decoded.contractId, cVault);
   assert.equal(decoded.muxId, muxId);
+  assert.equal(decoded.versionByte, 0xb0);
+  assert.equal(decoded.versionPrefix, "W");
+  assert.match(decoded.crc16Hex, /^[0-9a-f]{4}$/);
+  assert.match(decoded.contractIdHex, /^[0-9a-f]{64}$/);
+  assert.match(decoded.muxIdHex, /^[0-9a-f]{16}$/);
 
   const makeMapVal = (amount, id) =>
     xdr.ScVal.scvMap([
@@ -371,6 +377,7 @@ test("sim.js preserves high inclusion fees, catches restorePreamble, supports de
     },
   };
 
+  const stages = [];
   const prepared = await prepareAndSignPqTransaction({
     server: mockServer,
     tx,
@@ -378,11 +385,93 @@ test("sim.js preserves high inclusion fees, catches restorePreamble, supports de
     signPayload: () => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("MockSig")]),
     feePayerKeypair: kp,
     networkPassphrase: Networks.TESTNET,
+    onStage: (stage) => stages.push(stage),
   });
   assert.equal(enforceCalled, true);
   assert.equal(prepared.totalFeeStroops, callerFee + 75_000);
   assert.equal(prepared.cpuInstructions, 5_500_000);
   assert.equal(prepared.tx.signatures.length, 1);
+  assert.equal(typeof prepared.signMs, "number");
+  assert.deepEqual(stages, [
+    "pass1_start",
+    "pass1_done",
+    "sign_start",
+    "sign_done",
+    "pass2_start",
+    "pass2_done",
+  ]);
+
+  // Pass 2 simulation error attaches rawHostError, contractErrorCode, and contractErrorName
+  const diagErr = new xdr.DiagnosticEvent({
+    inSuccessfulContractCall: false,
+    event: new xdr.ContractEvent({
+      ext: xdr.ExtensionPoint.v0(),
+      contractId: null,
+      type: xdr.ContractEventType.diagnostic,
+      body: xdr.ContractEventBody.v0(
+        new xdr.ContractEventV0({
+          topics: [xdr.ScVal.scvSymbol("error"), xdr.ScVal.scvError(xdr.ScError.sceContract(8))],
+          data: xdr.ScVal.scvString("auth rejected"),
+        }),
+      ),
+    }),
+  });
+  assert.equal(MUX204_ERROR_NAMES[8], "PqOnlyModeActive");
+  await assert.rejects(
+    () =>
+      prepareAndSignPqTransaction({
+        server: {
+          async simulateTransaction(_t, _a, mode) {
+            return mode === "enforce"
+              ? {
+                  error: "HostError: Error(Auth, InvalidAction)",
+                  events: [diagErr],
+                }
+              : {
+                  _parsed: true,
+                  latestLedger: 1000,
+                  minResourceFee: "50000",
+                  transactionData: sd1,
+                  events: [],
+                  result: { auth: [recordedEntry], retval: xdr.ScVal.scvVoid() },
+                };
+          },
+        },
+        tx,
+        vaultContractId: vaultId,
+        signPayload: () => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("MockSig")]),
+        networkPassphrase: Networks.TESTNET,
+      }),
+    (err) =>
+      err.simulationPass === 2 &&
+      err.rawHostError === "HostError: Error(Auth, InvalidAction)" &&
+      err.contractErrorCode === 8 &&
+      err.contractErrorName === "PqOnlyModeActive",
+  );
+
+  // Pass 1 contract body rejection (e.g., #37 UpgradeTimelocked) also attaches structured error fields
+  await assert.rejects(
+    () =>
+      prepareAndSignPqTransaction({
+        server: {
+          async simulateTransaction() {
+            return {
+              error: "HostError: Error(Contract, #37)",
+              events: [],
+            };
+          },
+        },
+        tx,
+        vaultContractId: vaultId,
+        signPayload: () => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("MockSig")]),
+        networkPassphrase: Networks.TESTNET,
+      }),
+    (err) =>
+      err.simulationPass === 1 &&
+      err.rawHostError === "HostError: Error(Contract, #37)" &&
+      err.contractErrorCode === 37 &&
+      err.contractErrorName === "UpgradeTimelocked",
+  );
 
   // RestoreRequiredError surfaced cleanly when restorePreamble is present
   await assert.rejects(

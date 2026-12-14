@@ -1,7 +1,27 @@
 import { Address, Contract, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
-import { sha256Bytes } from "./utils.js";
+import { bytesToHex, sha256Bytes } from "./utils.js";
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn;
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+function decodeBase32(str) {
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of str) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) {
+      throw new TypeError(`Invalid base32 character '${ch}' in StrKey`);
+    }
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((value >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
 
 function packUint64BE(muxId) {
   const val = typeof muxId === "bigint" ? muxId : BigInt(muxId);
@@ -28,7 +48,8 @@ export function encodeMuxedContractAddress(contractId, muxId) {
 }
 
 /**
- * Decodes a `W...` muxed contract address into `{ contractId, muxId, versionByte, rawPayloadBytes }`.
+ * Decodes a `W...` muxed contract address into `{ contractId, muxId, versionByte,
+ * versionPrefix, crc16Hex, contractIdHex, muxIdHex, rawPayloadBytes }`.
  */
 export function decodeMuxedContractAddress(wAddress) {
   if (!StrKey.isValidMuxedContract(wAddress)) {
@@ -38,7 +59,13 @@ export function decodeMuxedContractAddress(wAddress) {
   if (rawPayloadBytes.length !== 40) {
     throw new Error(`Unexpected W... payload length ${rawPayloadBytes.length}`);
   }
-  const contractId = StrKey.encodeContract(rawPayloadBytes.subarray(0, 32));
+  const raw43 = decodeBase32(wAddress);
+  if (raw43.length !== 43) {
+    throw new Error(`Unexpected W... StrKey decoded byte length ${raw43.length}`);
+  }
+  const contractBytes = rawPayloadBytes.subarray(0, 32);
+  const muxIdBytes = rawPayloadBytes.subarray(32, 40);
+  const contractId = StrKey.encodeContract(contractBytes);
   const muxId = new DataView(
     rawPayloadBytes.buffer,
     rawPayloadBytes.byteOffset,
@@ -48,7 +75,11 @@ export function decodeMuxedContractAddress(wAddress) {
   return {
     contractId,
     muxId,
-    versionByte: StrKey.getVersionByteForPrefix("W"),
+    versionByte: raw43[0],
+    versionPrefix: "W",
+    crc16Hex: bytesToHex(raw43.subarray(41, 43)),
+    contractIdHex: bytesToHex(contractBytes),
+    muxIdHex: bytesToHex(muxIdBytes),
     rawPayloadBytes,
   };
 }

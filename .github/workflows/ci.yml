@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-contracts:
+    name: Rust Contracts & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93.0"
+          targets: wasm32v1-none
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit & invariant tests
+        run: cargo test --workspace
+
+      - name: Run strict no-unwrap / no-panic / overflow clippy on libraries
+        run: >
+          cargo clippy --workspace --lib --
+          -D warnings
+          -D clippy::unwrap_used
+          -D clippy::expect_used
+          -D clippy::panic
+          -W clippy::arithmetic_side_effects
+
+      - name: Run clippy across all workspace targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build Protocol 30 wasm32v1-none contract
+        run: cargo build --release --target wasm32v1-none -p mux204
+
+      - name: Verify contract WASM binary size limit
+        run: |
+          WASM_PATH="target/wasm32v1-none/release/mux204.wasm"
+          test -f "$WASM_PATH"
+          SIZE=$(wc -c < "$WASM_PATH")
+          echo "mux204.wasm bytes: $SIZE"
+          test "$SIZE" -lt 131072
+
+  sdk-and-web:
+    name: SDK Tests & Web Terminal Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Run @mux204/sdk unit tests
+        run: npm run test:sdk
+
+      - name: Build Q-Day Treasury Terminal web bundle
+        run: npm run build:web
+
+      - name: Verify static bundle and pinned mux204.wasm SHA-256
+        run: |
+          test -f apps/web/dist/index.html
+          test -f apps/web/dist/mux204.wasm
+          EXPECTED="0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5"
+          ACTUAL=$(sha256sum apps/web/dist/mux204.wasm | awk '{print $1}')
+          echo "Expected WASM SHA-256: $EXPECTED"
+          echo "Actual WASM SHA-256:   $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"

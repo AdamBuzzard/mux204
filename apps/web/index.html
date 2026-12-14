@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const saved = localStorage.getItem("color-scheme");
+        if (saved === "light" || saved === "dark") {
+          document.querySelector('meta[name="color-scheme"]').content = saved;
+        }
+      } catch {}
+    </script>
+    <title>mux204 — Protocol 30 Q-Day Treasury Terminal</title>
+    <meta
+      name="description"
+      content="Zero-wallet Protocol 30 omnibus smart-contract treasury terminal demonstrating CAP-0084 W... virtual sub-accounts and NIST FIPS 204 ML-DSA authorization on Stellar."
+    />
+  </head>
+  <body>
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <div class="brand-group">
+          <span class="brand-mark" aria-hidden="true">mux204</span>
+          <span class="brand-divider" aria-hidden="true">/</span>
+          <span class="brand-subtitle">Protocol 30 Q-Day Treasury Terminal</span>
+          <span class="badge badge-neutral">Stellar Testnet</span>
+        </div>
+
+        <nav class="header-actions" aria-label="Primary actions">
+          <a
+            href="https://github.com/AdamBuzzard/mux204"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="header-link"
+          >
+            GitHub Repo
+          </a>
+          <button
+            id="theme-toggle"
+            type="button"
+            class="btn btn-secondary btn-compact"
+            aria-label="Toggle color theme"
+          >
+            <span class="theme-label-to-light">Light mode</span>
+            <span class="theme-label-to-dark">Dark mode</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content" class="container main-shell">
+      <section class="hero-panel" aria-labelledby="hero-heading">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            Protocol 30 ("Bell") • CAP-0084 <code>W...</code> • CAP-0067 Reconciliation • CAP-0087
+            FIPS 204 <code>ML-DSA</code> • CAP-0088 ms Ledger Clocks
+          </p>
+          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Live Stellar Testnet</h1>
+          <p class="lead">
+            Receive into unlimited zero-rent <code>W...</code> virtual sub-accounts inside one
+            <code>39,753 B</code> Soroban vault, execute mandatory <code>Hybrid AND</code> or pure
+            <code>ML-DSA-44/65/87</code> payouts via two-pass enforcing simulation, and lock down
+            classical Ed25519 keys in one transaction.
+          </p>
+        </div>
+
+        <div class="launch-card" aria-live="polite">
+          <div class="launch-card-header">
+            <span class="badge badge-emerald" id="session-badge">● READ-ONLY PROOF PINNED</span>
+            <span class="mono-meta" id="live-ledger-clock">Ledger closeMs: syncing…</span>
+          </div>
+          <p class="launch-note" id="session-summary">
+            Live read-only telemetry connected. Launch an isolated WebCrypto CSPRNG session to sign
+            real <code>ML-DSA-44/65/87</code> transactions directly in your browser RAM.
+          </p>
+          <div class="launch-actions">
+            <button id="btn-launch-session" type="button" class="btn btn-primary">
+              Launch Ephemeral Testnet Treasury
+            </button>
+          </div>
+          <div id="launch-progress" class="stage-strip" hidden></div>
+        </div>
+      </section>
+
+      <section id="pinned-proof-section" class="panel" aria-labelledby="pinned-heading"></section>
+
+      <section class="workspace-tabs" aria-label="Treasury interactive terminal">
+        <div
+          id="terminal-tablist"
+          class="tablist"
+          role="tablist"
+          focusgroup="tablist nomemory"
+          aria-label="Terminal views"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="tab-rail"
+            aria-selected="true"
+            tabindex="0"
+            focusgroupstart
+          >
+            Live Q-Day Judge Rail (3 Steps)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-inspector"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Recovery, Timelock, Clawback &amp; W... Inspector
+          </button>
+        </div>
+
+        <div
+          id="panel-rail"
+          role="tabpanel"
+          aria-labelledby="tab-rail"
+          class="tabpanel"
+        >
+          <div id="rail-content" class="panel-inner"></div>
+        </div>
+
+        <div
+          id="panel-inspector"
+          role="tabpanel"
+          aria-labelledby="tab-inspector"
+          class="tabpanel"
+          hidden="until-found"
+        >
+          <div id="inspector-content" class="panel-inner"></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="log-heading">
+        <div class="panel-head-row">
+          <div>
+            <h2 id="log-heading">Live Execution Ledger &amp; Two-Pass Stage Trace</h2>
+            <p class="muted-text">
+              Real Stellar Testnet transactions signed in browser RAM — never persisted, never
+              logged as secret seeds.
+            </p>
+          </div>
+          <div id="pipeline-indicator" class="pipeline-strip" aria-live="polite">
+            <span class="stage-pill">Pipeline: Idle</span>
+          </div>
+        </div>
+        <div id="tx-receipt-log" class="receipt-log" aria-live="polite">
+          <p class="muted-text">
+            No live ephemeral transactions yet. Click <strong>Launch Ephemeral Testnet Treasury</strong>
+            above or inspect the pinned live proof transactions in the telemetry table.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-note">
+          <code>mux204</code> — Clean-room MIT / Apache-2.0 • Build target:
+          <code>soroban-sdk 30.0.0</code> (<code>wasm32v1-none</code>) • Prototype software
+          without third-party audit • Stage-1 Protocol Boundary: outer Stellar fee-payer envelopes
+          remain Ed25519 while treasury principal is gated inside <code>__check_auth</code> by FIPS
+          204 <code>ML-DSA</code>.
+        </p>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

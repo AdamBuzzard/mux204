@@ -1,0 +1,880 @@
+import {
+  Account,
+  Address,
+  Asset,
+  AuthClawbackEnabledFlag,
+  AuthRevocableFlag,
+  BASE_FEE,
+  Contract,
+  Keypair,
+  Networks,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from "@stellar/stellar-sdk";
+import {
+  CTX_COLD_RECOVERY,
+  CTX_OPERATOR,
+  CTX_SOVEREIGN,
+  ML_DSA_SIZES,
+  OPERATOR_SCHEME,
+  PQ_SCHEME,
+  buildCap67DepositFilters,
+  bytesToHex,
+  classifyCap67DepositEvent,
+  createFailoverRpcServer,
+  encodeColdRecoveryWitnessSig,
+  encodeHybridSig,
+  encodeMuxedContractAddress,
+  encodeOperatorEd25519Sig,
+  encodeOperatorMlDsa44Sig,
+  encodeSovereignMlDsaSig,
+  extractCloseTimeMs,
+  keygenMlDsa,
+  parseCap67DepositEvents,
+  prepareAndSignPqTransaction,
+  sha256Bytes,
+  signMlDsa,
+  submitOperations,
+} from "@mux204/sdk";
+import {
+  FRIENDBOT_URL,
+  PINNED_TUSD_SAC_ID,
+  PINNED_VAULT_ID,
+  PINNED_WASM_SHA256,
+  PINNED_XLM_SAC_ID,
+  TESTNET_RPC_URLS,
+} from "./constants.js";
+
+const NETWORK = Networks.TESTNET;
+const READONLY_DUMMY_ACCOUNT = StrKey.encodeEd25519PublicKey(new Uint8Array(32));
+
+const scU64 = (n) => xdr.ScVal.scvU64(xdr.Uint64.fromString(String(n)));
+const scI128 = (n) => nativeToScVal(BigInt(n), { type: "i128" });
+const scBytes = (u8) => xdr.ScVal.scvBytes(u8);
+const scU32 = (n) => xdr.ScVal.scvU32(Number(n));
+const scBool = (b) => xdr.ScVal.scvBool(Boolean(b));
+const scAddr = (s) => Address.fromString(s).toScVal();
+
+export function createTestnetServer() {
+  return createFailoverRpcServer(TESTNET_RPC_URLS);
+}
+
+async function sleep(ms) {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fundAccountWithRetry(publicKey, onAttempt) {
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    onAttempt?.(attempt);
+    const res = await fetch(`${FRIENDBOT_URL}/?addr=${encodeURIComponent(publicKey)}`);
+    if (res.ok) return;
+    if (attempt === 5) {
+      throw new Error(`Friendbot funding failed for ${publicKey} (HTTP ${res.status})`);
+    }
+    await sleep(1200 * attempt);
+  }
+}
+
+export async function queryReadOnly(server, contractId, method, args = []) {
+  const contract = new Contract(contractId);
+  const dummy = new Account(READONLY_DUMMY_ACCOUNT, "0");
+  const tx = new TransactionBuilder(dummy, {
+    fee: BASE_FEE,
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`Read-only ${method} failed: ${sim.error}`);
+  }
+  return scValToNative(sim.result.retval);
+}
+
+export async function fetchCloseTimeMsForLedger(server, ledgerSeq) {
+  try {
+    const res = await server.getLedgers({
+      startLedger: Number(ledgerSeq),
+      pagination: { limit: 1 },
+    });
+    const entry = res?.ledgers?.[0];
+    if (entry?.headerXdr) {
+      return extractCloseTimeMs(entry.headerXdr);
+    }
+  } catch {
+    // Fall through to prior closed ledger lookup if head ledger header is still settling.
+  }
+  if (Number(ledgerSeq) > 2) {
+    const fallback = await server.getLedgers({
+      startLedger: Number(ledgerSeq) - 1,
+      pagination: { limit: 1 },
+    });
+    const entry = fallback?.ledgers?.[0];
+    if (entry?.headerXdr) {
+      return extractCloseTimeMs(entry.headerXdr);
+    }
+  }
+  return null;
+}
+
+export async function readVaultMetricsSnapshot(
+  server,
+  { vaultId = PINNED_VAULT_ID, xlmSacId = PINNED_XLM_SAC_ID, tusdSacId = PINNED_TUSD_SAC_ID, muxId = 1042n } = {},
+) {
+  const [
+    pqOnlyMode,
+    signerEpoch,
+    sovereignCount,
+    upgradesFrozen,
+    subXlm1042,
+    subTusd1042,
+    allocXlm,
+    allocTusd,
+    sacXlm,
+    sacTusd,
+    latestLedger,
+  ] = await Promise.all([
+    queryReadOnly(server, vaultId, "pq_only_mode"),
+    queryReadOnly(server, vaultId, "signer_epoch"),
+    queryReadOnly(server, vaultId, "sovereign_count"),
+    queryReadOnly(server, vaultId, "upgrades_frozen"),
+    queryReadOnly(server, vaultId, "sub_balance", [scU64(muxId), scAddr(xlmSacId)]),
+    queryReadOnly(server, vaultId, "sub_balance", [scU64(muxId), scAddr(tusdSacId)]),
+    queryReadOnly(server, vaultId, "total_allocated", [scAddr(xlmSacId)]),
+    queryReadOnly(server, vaultId, "total_allocated", [scAddr(tusdSacId)]),
+    queryReadOnly(server, xlmSacId, "balance", [scAddr(vaultId)]),
+    queryReadOnly(server, tusdSacId, "balance", [scAddr(vaultId)]),
+    server.getLatestLedger(),
+  ]);
+
+  const cap88 = await fetchCloseTimeMsForLedger(server, latestLedger.sequence);
+
+  const allocXlmBi = BigInt(allocXlm ?? 0);
+  const allocTusdBi = BigInt(allocTusd ?? 0);
+  const sacXlmBi = BigInt(sacXlm ?? 0);
+  const sacTusdBi = BigInt(sacTusd ?? 0);
+
+  return {
+    vaultId,
+    muxId: BigInt(muxId),
+    pqOnlyMode: Boolean(pqOnlyMode),
+    signerEpoch: Number(signerEpoch ?? 0),
+    sovereignCount: Number(sovereignCount ?? 0),
+    upgradesFrozen: Boolean(upgradesFrozen),
+    subXlm1042: BigInt(subXlm1042 ?? 0),
+    subTusd1042: BigInt(subTusd1042 ?? 0),
+    allocXlm: allocXlmBi,
+    allocTusd: allocTusdBi,
+    sacXlm: sacXlmBi,
+    sacTusd: sacTusdBi,
+    xlmDelta: sacXlmBi - allocXlmBi,
+    tusdDelta: sacTusdBi - allocTusdBi,
+    latestLedgerSeq: Number(latestLedger.sequence),
+    closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
+    hasMillisecondPrecision: cap88?.hasMillisecondPrecision ?? false,
+  };
+}
+
+async function sendAndConfirm(server, tx, signers = []) {
+  for (const kp of signers) {
+    tx.sign(kp);
+  }
+  const txHash = bytesToHex(tx.hash());
+  const txBytes = tx.toEnvelope().toXdr().length;
+  const sent = await server.sendTransaction(tx);
+  if (sent.status === "ERROR") {
+    throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
+  }
+  if (sent.status === "TRY_AGAIN_LATER") {
+    await sleep(1500);
+  }
+
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const polled = await server.getTransaction(txHash);
+    if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      const cap88 = await fetchCloseTimeMsForLedger(server, polled.ledger);
+      return {
+        txHash,
+        txBytes,
+        ledger: Number(polled.ledger),
+        feeChargedStroops: Number(polled.resultXdr.feeCharged),
+        returnValue: polled.returnValue,
+        closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
+      };
+    }
+    if (polled.status === rpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error(`Transaction FAILED on-chain (${txHash}) at ledger ${polled.ledger}`);
+    }
+    await sleep(1200);
+  }
+  throw new Error(`Timed out confirming transaction ${txHash}`);
+}
+
+async function submitStandardOp(server, sourceKp, op, signers = [sourceKp], { prepare = true } = {}) {
+  const account = await server.getAccount(sourceKp.publicKey());
+  const built = new TransactionBuilder(account, {
+    fee: String(Number(BASE_FEE) * 150),
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(op)
+    .setTimeout(60)
+    .build();
+  const tx = prepare ? await server.prepareTransaction(built) : built;
+  return sendAndConfirm(server, tx, signers);
+}
+
+function makeCapturableVaultSigner({ mode, edSovKp, pqKp, pqHash, opId, pqScheme = PQ_SCHEME.MlDsa65 }) {
+  let capturedSig = null;
+  const signPayload = (payload32) => {
+    const start = globalThis.performance?.now?.() ?? Date.now();
+    if (mode === "hybrid") {
+      const edSig = Uint8Array.from(edSovKp.sign(payload32));
+      const pqSig = signMlDsa(PQ_SCHEME.MlDsa65, payload32, pqKp.secretKey, CTX_SOVEREIGN);
+      const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - start).toFixed(2));
+      capturedSig = {
+        schemeLabel: "Hybrid AND (Ed25519 + ML-DSA-65)",
+        contextLabel: "mux204:v1:sovereign",
+        sigBytes: pqSig.length,
+        pkBytes: ML_DSA_SIZES[PQ_SCHEME.MlDsa65].pkBytes,
+        signMs,
+        payloadHex: bytesToHex(payload32),
+        sigHex: bytesToHex(pqSig),
+      };
+      return encodeHybridSig(Uint8Array.from(edSovKp.rawPublicKey()), edSig, pqHash, pqSig);
+    }
+
+    if (mode === "sovereign_pq") {
+      const pqSig = signMlDsa(pqScheme, payload32, pqKp.secretKey, CTX_SOVEREIGN);
+      const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - start).toFixed(2));
+      capturedSig = {
+        schemeLabel: `SovereignMlDsa (${ML_DSA_SIZES[pqScheme].name})`,
+        contextLabel: "mux204:v1:sovereign",
+        sigBytes: pqSig.length,
+        pkBytes: ML_DSA_SIZES[pqScheme].pkBytes,
+        signMs,
+        payloadHex: bytesToHex(payload32),
+        sigHex: bytesToHex(pqSig),
+      };
+      return encodeSovereignMlDsaSig(pqHash, pqSig);
+    }
+
+    if (mode === "operator_pq44") {
+      const pqSig = signMlDsa(PQ_SCHEME.MlDsa44, payload32, pqKp.secretKey, CTX_OPERATOR);
+      const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - start).toFixed(2));
+      capturedSig = {
+        schemeLabel: "OperatorMlDsa44 (Capped Daily Ops)",
+        contextLabel: "mux204:v1:operator",
+        sigBytes: pqSig.length,
+        pkBytes: ML_DSA_SIZES[PQ_SCHEME.MlDsa44].pkBytes,
+        signMs,
+        payloadHex: bytesToHex(payload32),
+        sigHex: bytesToHex(pqSig),
+      };
+      return encodeOperatorMlDsa44Sig(Uint8Array.from(opId), pqSig);
+    }
+
+    if (mode === "operator_ed") {
+      const edSig = Uint8Array.from(edSovKp.sign(payload32));
+      const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - start).toFixed(2));
+      capturedSig = {
+        schemeLabel: "OperatorEd25519 (Classical)",
+        contextLabel: "raw 32B Soroban payload",
+        sigBytes: edSig.length,
+        pkBytes: 32,
+        signMs,
+        payloadHex: bytesToHex(payload32),
+        sigHex: bytesToHex(edSig),
+      };
+      return encodeOperatorEd25519Sig(Uint8Array.from(opId), edSig);
+    }
+
+    if (mode === "cold_recovery") {
+      const pqSig = signMlDsa(PQ_SCHEME.MlDsa87, payload32, pqKp.secretKey, CTX_COLD_RECOVERY);
+      const signMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - start).toFixed(2));
+      capturedSig = {
+        schemeLabel: "ColdRecoveryWitness (ML-DSA-87 • 81x Hash-Committed)",
+        contextLabel: "mux204:v1:cold_recovery",
+        sigBytes: pqSig.length,
+        pkBytes: ML_DSA_SIZES[PQ_SCHEME.MlDsa87].pkBytes,
+        signMs,
+        payloadHex: bytesToHex(payload32),
+        sigHex: bytesToHex(pqSig),
+      };
+      return encodeColdRecoveryWitnessSig(PQ_SCHEME.MlDsa87, pqKp.publicKey, pqSig);
+    }
+
+    throw new Error(`Unsupported signer mode: ${mode}`);
+  };
+
+  return {
+    signPayload,
+    getCapturedSig: () => capturedSig,
+  };
+}
+
+function activeSovereignConfig(session, overrideMode = null) {
+  if (overrideMode === "old_epoch0") {
+    return makeCapturableVaultSigner({
+      mode: session.state.pqOnlyMode ? "sovereign_pq" : "hybrid",
+      edSovKp: session.keys.edSovKp,
+      pqKp: session.keys.pq65,
+      pqHash: session.keys.pq65Hash,
+    });
+  }
+  const active = session.activeSovereign;
+  return makeCapturableVaultSigner({
+    mode: session.state.pqOnlyMode ? "sovereign_pq" : active.allowsHybrid ? "hybrid" : "sovereign_pq",
+    edSovKp: active.edSovKp,
+    pqKp: active.pqKp,
+    pqHash: active.pqHash,
+  });
+}
+
+async function invokeVaultTx(session, { contractId = session.vaultContractId, method, args, signer, onStage }) {
+  const target = new Contract(contractId);
+  const sourceAccount = await session.server.getAccount(session.keys.deployerKp.publicKey());
+  const tx = new TransactionBuilder(sourceAccount, {
+    fee: String(Number(BASE_FEE) * 150),
+    networkPassphrase: NETWORK,
+  })
+    .addOperation(target.call(method, ...args))
+    .setTimeout(60)
+    .build();
+
+  const prepared = await prepareAndSignPqTransaction({
+    server: session.server,
+    tx,
+    vaultContractId: session.vaultContractId,
+    signPayload: signer.signPayload,
+    feePayerKeypair: session.keys.deployerKp,
+    networkPassphrase: NETWORK,
+    onStage,
+  });
+
+  onStage?.("broadcast_start", { txHash: prepared.txHash });
+  const confirmed = await sendAndConfirm(session.server, prepared.tx);
+  onStage?.("finalized", { txHash: confirmed.txHash, ledger: confirmed.ledger });
+
+  return {
+    ...confirmed,
+    cpuInstructions: prepared.cpuInstructions,
+    txBytes: prepared.txBytes,
+    minResourceFee: prepared.minResourceFee,
+    totalFeeStroops: prepared.totalFeeStroops,
+    signMs: prepared.signMs,
+    sigCapture: signer.getCapturedSig(),
+  };
+}
+
+export async function refreshSessionState(session) {
+  const snap = await readVaultMetricsSnapshot(session.server, {
+    vaultId: session.vaultContractId,
+    xlmSacId: session.xlmSacId,
+    tusdSacId: session.tusdSacId,
+    muxId: session.defaultMuxId,
+  });
+  session.state = {
+    ...snap,
+  };
+  return session.state;
+}
+
+export async function launchEphemeralTreasury({ server, onProgress } = {}) {
+  const rpcServer = server ?? createTestnetServer();
+
+  onProgress?.("Generating RAM-only Ed25519 + NIST FIPS 204 ML-DSA-44/65/87 keys…");
+  const deployerKp = Keypair.random();
+  const recipientKp = Keypair.random();
+  const edSovKp = Keypair.random();
+  const edOpKp = Keypair.random();
+
+  const pq65 = keygenMlDsa(PQ_SCHEME.MlDsa65);
+  const pq65Hash = await sha256Bytes(pq65.publicKey);
+  const pq44 = keygenMlDsa(PQ_SCHEME.MlDsa44);
+  const cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87);
+  const cold87Hash = await sha256Bytes(cold87.publicKey);
+  const pq65New = keygenMlDsa(PQ_SCHEME.MlDsa65);
+  const pq65NewHash = await sha256Bytes(pq65New.publicKey);
+
+  onProgress?.("Fetching pinned mux204.wasm & funding 2 ephemeral Testnet accounts via Friendbot…");
+  const wasmFetchPromise = fetch("./mux204.wasm").then(async (res) => {
+    if (!res.ok) throw new Error(`Failed to fetch mux204.wasm (HTTP ${res.status})`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const hash = await sha256Bytes(bytes);
+    const hex = bytesToHex(hash);
+    if (hex !== PINNED_WASM_SHA256) {
+      throw new Error(`mux204.wasm SHA-256 mismatch: expected ${PINNED_WASM_SHA256}, got ${hex}`);
+    }
+    return { bytes, hash };
+  });
+
+  await Promise.all([
+    fundAccountWithRetry(deployerKp.publicKey()),
+    fundAccountWithRetry(recipientKp.publicKey()),
+  ]);
+  const { bytes: wasmBytes, hash: wasmHash } = await wasmFetchPromise;
+
+  const tusdAsset = new Asset("TUSD", deployerKp.publicKey());
+  const xlmSacId = Asset.native().contractId(NETWORK);
+  const tusdSacId = tusdAsset.contractId(NETWORK);
+
+  onProgress?.("Configuring issuer AUTH_REVOCABLE | AUTH_CLAWBACK_ENABLED flags…");
+  await submitStandardOp(
+    rpcServer,
+    deployerKp,
+    Operation.setOptions({ setFlags: AuthRevocableFlag | AuthClawbackEnabledFlag }),
+    [deployerKp],
+    { prepare: false },
+  );
+
+  onProgress?.("Opening recipient TUSD trustline & deploying TUSD Stellar Asset Contract…");
+  await Promise.all([
+    submitStandardOp(
+      rpcServer,
+      recipientKp,
+      Operation.changeTrust({ asset: tusdAsset }),
+      [recipientKp],
+      { prepare: false },
+    ),
+    submitStandardOp(
+      rpcServer,
+      deployerKp,
+      Operation.createStellarAssetContract({ asset: tusdAsset }),
+    ),
+  ]);
+
+  onProgress?.("Deploying fresh Mux204 vault instance (Hybrid AND + 81x Cold Recovery Hash)…");
+  const buildCreateOp = (acc) =>
+    Operation.createCustomContract({
+      address: Address.fromString(acc),
+      wasmHash,
+      salt: globalThis.crypto.getRandomValues(new Uint8Array(32)),
+      constructorArgs: [
+        scBytes(Uint8Array.from(edSovKp.rawPublicKey())),
+        scU32(PQ_SCHEME.MlDsa65),
+        scBytes(pq65.publicKey),
+        scBytes(cold87Hash),
+        xdr.ScVal.scvVoid(),
+      ],
+    });
+
+  let deployTx;
+  try {
+    deployTx = await submitStandardOp(rpcServer, deployerKp, buildCreateOp(deployerKp.publicKey()));
+  } catch (err) {
+    onProgress?.("Uploading mux204.wasm bytes to Testnet before instantiating vault…");
+    void err;
+    await submitStandardOp(
+      rpcServer,
+      deployerKp,
+      Operation.uploadContractWasm({ wasm: wasmBytes }),
+    );
+    deployTx = await submitStandardOp(rpcServer, deployerKp, buildCreateOp(deployerKp.publicKey()));
+  }
+
+  const vaultContractId = Address.fromScVal(deployTx.returnValue).toString();
+  if (!StrKey.isValidContract(vaultContractId)) {
+    throw new Error(`Invalid deployed contract ID: ${vaultContractId}`);
+  }
+
+  const defaultMuxId = 1042n;
+  const session = {
+    server: rpcServer,
+    vaultContractId,
+    xlmSacId,
+    tusdSacId,
+    tusdAsset,
+    wasmHash,
+    deployTxHash: deployTx.txHash,
+    defaultMuxId,
+    w1042: encodeMuxedContractAddress(vaultContractId, defaultMuxId),
+    keys: {
+      deployerKp,
+      recipientKp,
+      edSovKp,
+      edOpKp,
+      pq65,
+      pq65Hash,
+      pq44,
+      cold87,
+      cold87Hash,
+      pq65New,
+      pq65NewHash,
+      opEdId: null,
+      opPq44Id: null,
+    },
+    activeSovereign: {
+      allowsHybrid: true,
+      edSovKp,
+      pqKp: pq65,
+      pqHash: pq65Hash,
+    },
+    capturedDeposits: null,
+    state: null,
+  };
+
+  session.state = await readVaultMetricsSnapshot(rpcServer, {
+    vaultId: vaultContractId,
+    xlmSacId,
+    tusdSacId,
+    muxId: defaultMuxId,
+  });
+
+  onProgress?.("Registering OperatorEd25519 (5/10 XLM) & OperatorMlDsa44 (6/12 XLM, 10/20 TUSD)…");
+  const validUntilTs = BigInt(Math.floor(Date.now() / 1000) + 86_400 * 30);
+  const sov = activeSovereignConfig(session);
+
+  const setEdOp = await invokeVaultTx(session, {
+    method: "set_operator",
+    args: [scU32(OPERATOR_SCHEME.Ed25519), scBytes(Uint8Array.from(edOpKp.rawPublicKey()))],
+    signer: sov,
+  });
+  session.keys.opEdId = Uint8Array.from(scValToNative(setEdOp.returnValue));
+
+  await invokeVaultTx(session, {
+    method: "set_operator_policy",
+    args: [
+      scBytes(session.keys.opEdId),
+      scAddr(xlmSacId),
+      scI128(50_000_000n),
+      scI128(100_000_000n),
+      scU64(validUntilTs),
+    ],
+    signer: sov,
+  });
+
+  const setPqOp = await invokeVaultTx(session, {
+    method: "set_operator",
+    args: [scU32(OPERATOR_SCHEME.MlDsa44), scBytes(pq44.publicKey)],
+    signer: sov,
+  });
+  session.keys.opPq44Id = Uint8Array.from(scValToNative(setPqOp.returnValue));
+
+  await invokeVaultTx(session, {
+    method: "set_operator_policy",
+    args: [
+      scBytes(session.keys.opPq44Id),
+      scAddr(xlmSacId),
+      scI128(60_000_000n),
+      scI128(120_000_000n),
+      scU64(validUntilTs),
+    ],
+    signer: sov,
+  });
+
+  await invokeVaultTx(session, {
+    method: "set_operator_policy",
+    args: [
+      scBytes(session.keys.opPq44Id),
+      scAddr(tusdSacId),
+      scI128(100_000_000n),
+      scI128(200_000_000n),
+      scU64(validUntilTs),
+    ],
+    signer: sov,
+  });
+
+  await refreshSessionState(session);
+  return session;
+}
+
+export async function runStep1DepositAndReconcile(session, muxId = session.defaultMuxId, onStage) {
+  const targetW = encodeMuxedContractAddress(session.vaultContractId, muxId);
+  onStage?.("broadcast_start", { detail: "Sending 50 XLM + 25 TUSD to W... address" });
+
+  const xlmTx = await submitStandardOp(
+    session.server,
+    session.keys.deployerKp,
+    new Contract(session.xlmSacId).call(
+      "transfer",
+      scAddr(session.keys.deployerKp.publicKey()),
+      scAddr(targetW),
+      scI128(500_000_000n),
+    ),
+  );
+
+  const tusdTx = await submitStandardOp(
+    session.server,
+    session.keys.deployerKp,
+    new Contract(session.tusdSacId).call(
+      "transfer",
+      scAddr(session.keys.deployerKp.publicKey()),
+      scAddr(targetW),
+      scI128(250_000_000n),
+    ),
+  );
+
+  const startLedger = Math.min(xlmTx.ledger, tusdTx.ledger);
+  const endLedger = Math.max(xlmTx.ledger, tusdTx.ledger) + 1;
+  const eventsRes = await session.server.getEvents({
+    startLedger,
+    endLedger,
+    filters: buildCap67DepositFilters({
+      vaultContractId: session.vaultContractId,
+      allowedSacIds: [session.xlmSacId, session.tusdSacId],
+    }),
+    limit: 50,
+  });
+
+  const parsed = await parseCap67DepositEvents(eventsRes.events ?? [], {
+    vaultContractId: session.vaultContractId,
+    allowedSacIds: [session.xlmSacId, session.tusdSacId],
+  });
+  const xlmEvt = parsed.find((d) => d.sacContractId === session.xlmSacId && d.muxId === BigInt(muxId));
+  const tusdEvt = parsed.find((d) => d.sacContractId === session.tusdSacId && d.muxId === BigInt(muxId));
+  if (!xlmEvt || !tusdEvt) {
+    throw new Error("Expected both XLM transfer and TUSD mint CAP-0067 events to index");
+  }
+
+  session.capturedDeposits = { rawEvents: eventsRes.events ?? [], xlmEvt, tusdEvt };
+  await refreshSessionState(session);
+
+  const sov = activeSovereignConfig(session);
+  const attrXlm = await invokeVaultTx(session, {
+    method: "attribute_unallocated",
+    args: [scAddr(session.xlmSacId), scU64(muxId), scI128(xlmEvt.amount), scBytes(xlmEvt.refHash)],
+    signer: sov,
+    onStage,
+  });
+  const attrTusd = await invokeVaultTx(session, {
+    method: "attribute_unallocated",
+    args: [scAddr(session.tusdSacId), scU64(muxId), scI128(tusdEvt.amount), scBytes(tusdEvt.refHash)],
+    signer: sov,
+    onStage,
+  });
+
+  await refreshSessionState(session);
+  return { xlmTx, tusdTx, xlmEvt, tusdEvt, attrXlm, attrTusd };
+}
+
+export async function runFakeSacSpoofCheck(session) {
+  const sampleEvent = session.capturedDeposits?.rawEvents?.[0];
+  const fakeSacId = StrKey.encodeContract(new Uint8Array(32).fill(0x5a));
+  const targetEvent = sampleEvent
+    ? { ...sampleEvent, contractId: fakeSacId }
+    : {
+        id: "0001-0001",
+        txHash: "aa".repeat(32),
+        inSuccessfulContractCall: true,
+        contractId: fakeSacId,
+        topic: [],
+        value: "",
+      };
+
+  const result = await classifyCap67DepositEvent(targetEvent, {
+    vaultContractId: session.vaultContractId,
+    allowedSacIds: [session.xlmSacId, session.tusdSacId],
+  });
+  return { fakeSacId, ...result };
+}
+
+export async function runClassicalEd25519OperatorPayout(
+  session,
+  muxId = session.defaultMuxId,
+  amountStroops = 20_000_000n,
+  onStage,
+) {
+  const signer = makeCapturableVaultSigner({
+    mode: "operator_ed",
+    edSovKp: session.keys.edOpKp,
+    opId: session.keys.opEdId,
+  });
+  const res = await invokeVaultTx(session, {
+    method: "withdraw_from_sub",
+    args: [scU64(muxId), scAddr(session.xlmSacId), scAddr(session.keys.recipientKp.publicKey()), scI128(amountStroops)],
+    signer,
+    onStage,
+  });
+  await refreshSessionState(session);
+  return res;
+}
+
+export async function runTriggerQDayLockdown(session, onStage) {
+  const sov = activeSovereignConfig(session);
+  const res = await invokeVaultTx(session, {
+    method: "activate_pq_only_mode",
+    args: [],
+    signer: sov,
+    onStage,
+  });
+  await refreshSessionState(session);
+  return res;
+}
+
+export async function runDirectSacBypassAttack(session, onStage) {
+  const sov = activeSovereignConfig(session);
+  return invokeVaultTx(session, {
+    contractId: session.xlmSacId,
+    method: "transfer",
+    args: [scAddr(session.vaultContractId), scAddr(session.keys.recipientKp.publicKey()), scI128(10_000_000n)],
+    signer: sov,
+    onStage,
+  });
+}
+
+export async function runSovereignMlDsa65Payout(
+  session,
+  muxId = session.defaultMuxId,
+  amountStroops = 100_000_000n,
+  onStage,
+) {
+  const sov = activeSovereignConfig(session);
+  const op = new Contract(session.vaultContractId).call(
+    "withdraw_from_sub",
+    scU64(muxId),
+    scAddr(session.xlmSacId),
+    scAddr(session.keys.recipientKp.publicKey()),
+    scI128(amountStroops),
+  );
+  const sourceAccount = await session.server.getAccount(session.keys.deployerKp.publicKey());
+
+  const submitted = await submitOperations([op.toXdr("base64")], {
+    server: session.server,
+    sourceAccount,
+    vaultContractId: session.vaultContractId,
+    signPayload: sov.signPayload,
+    feePayerKeypair: session.keys.deployerKp,
+    networkPassphrase: NETWORK,
+    baseFee: String(Number(BASE_FEE) * 150),
+    onStage,
+  });
+
+  if (submitted.status !== "confirmed") {
+    throw new Error(`submitOperations ended with status=${submitted.status}`);
+  }
+
+  const cap88 = await fetchCloseTimeMsForLedger(session.server, submitted.ledger);
+  await refreshSessionState(session);
+
+  return {
+    txHash: submitted.txHash,
+    ledger: Number(submitted.ledger),
+    cpuInstructions: submitted.prepared.cpuInstructions,
+    txBytes: submitted.prepared.txBytes,
+    minResourceFee: submitted.prepared.minResourceFee,
+    feeChargedStroops: Number(submitted.result.resultXdr.feeCharged),
+    signMs: submitted.prepared.signMs,
+    closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
+    sigCapture: sov.getCapturedSig(),
+  };
+}
+
+export async function runOperatorMlDsa44Payout(
+  session,
+  { muxId = session.defaultMuxId, asset = "XLM", amountStroops } = {},
+  onStage,
+) {
+  const sacId = asset === "TUSD" ? session.tusdSacId : session.xlmSacId;
+  const signer = makeCapturableVaultSigner({
+    mode: "operator_pq44",
+    pqKp: session.keys.pq44,
+    opId: session.keys.opPq44Id,
+  });
+  const res = await invokeVaultTx(session, {
+    method: "withdraw_from_sub",
+    args: [scU64(muxId), scAddr(sacId), scAddr(session.keys.recipientKp.publicKey()), scI128(amountStroops)],
+    signer,
+    onStage,
+  });
+  await refreshSessionState(session);
+  return res;
+}
+
+export async function runColdRecoveryMlDsa87(session, onStage) {
+  const signer = makeCapturableVaultSigner({
+    mode: "cold_recovery",
+    pqKp: session.keys.cold87,
+  });
+  const res = await invokeVaultTx(session, {
+    method: "execute_cold_recovery",
+    args: [
+      xdr.ScVal.scvVoid(),
+      scU32(PQ_SCHEME.MlDsa65),
+      scBytes(session.keys.pq65New.publicKey),
+      xdr.ScVal.scvVoid(),
+      scBool(true),
+    ],
+    signer,
+    onStage,
+  });
+  session.activeSovereign = {
+    allowsHybrid: false,
+    edSovKp: null,
+    pqKp: session.keys.pq65New,
+    pqHash: session.keys.pq65NewHash,
+  };
+  await refreshSessionState(session);
+  return res;
+}
+
+export async function runOldEpochKeyAttack(session, muxId = session.defaultMuxId, onStage) {
+  const oldSov = activeSovereignConfig(session, "old_epoch0");
+  return invokeVaultTx(session, {
+    method: "withdraw_from_sub",
+    args: [scU64(muxId), scAddr(session.xlmSacId), scAddr(session.keys.recipientKp.publicKey()), scI128(10_000_000n)],
+    signer: oldSov,
+    onStage,
+  });
+}
+
+export async function runTimelockedUpgradeTest(session, onStage) {
+  const sov = activeSovereignConfig(session);
+  const proposeTx = await invokeVaultTx(session, {
+    method: "propose_upgrade",
+    args: [scBytes(session.wasmHash)],
+    signer: sov,
+    onStage,
+  });
+  await refreshSessionState(session);
+
+  let blockedErr = null;
+  try {
+    await invokeVaultTx(session, {
+      method: "execute_upgrade",
+      args: [],
+      signer: sov,
+      onStage,
+    });
+  } catch (err) {
+    blockedErr = err;
+  }
+
+  return { proposeTx, blockedErr };
+}
+
+export async function runClawbackAndReconcile(
+  session,
+  muxId = session.defaultMuxId,
+  amountStroops = 50_000_000n,
+  onStage,
+) {
+  onStage?.("broadcast_start", { detail: "Issuer executing TUSD SAC.clawback on vault" });
+  const clawbackTx = await submitStandardOp(
+    session.server,
+    session.keys.deployerKp,
+    new Contract(session.tusdSacId).call(
+      "clawback",
+      scAddr(session.vaultContractId),
+      scI128(amountStroops),
+    ),
+  );
+  const deficitState = await refreshSessionState(session);
+
+  const sov = activeSovereignConfig(session);
+  const reconcileTx = await invokeVaultTx(session, {
+    method: "reconcile_clawback",
+    args: [scAddr(session.tusdSacId), scU64(muxId), scI128(amountStroops)],
+    signer: sov,
+    onStage,
+  });
+  const finalState = await refreshSessionState(session);
+  return { clawbackTx, deficitState, reconcileTx, finalState };
+}

@@ -18,9 +18,10 @@
    - When `execute_cold_recovery` is invoked via `VaultSignature::ColdRecoveryWitness(scheme, raw_pk, pq_sig)`, `__check_auth` restricts the context strictly to `execute_cold_recovery` or `activate_pq_only_mode`, verifies `sha256(raw_pk) == ColdRecoveryPkHash`, verifies the `ML-DSA` signature over `CTX_COLD_RECOVERY`, increments `SignerEpoch` (`O(1)` instant invalidation of all prior sovereign and operator keys), and writes the replacement epoch authority.
    - Routine rotation of `ColdRecoveryPkHash` enforces a 7-day (`604,800`-second) timelock with sovereign cancellation (`propose_cold_rotation` / `cancel_cold_rotation` / `execute_cold_rotation`).
 
-## Measured Verification (`CA3X5ELS2M7SJWVPDBZNZQUI4VWM27SYPZPGX6AAPZROUX4HRCOUPLWL`)
+## Measured Verification (`CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`)
 
-- `Hybrid` withdrawal: `5,835,705` CPU (`1.46%` of `400M`), `4,908` B tx, `23,044` stroops charged.
-- `OperatorMlDsa44` withdrawal: `4,103,329`–`4,134,405` CPU (`1.03%`), `4,116`–`4,160` B tx.
-- `SovereignMlDsa` (`ML-DSA-65`) post-lockdown withdrawal: `4,963,177` CPU (`1.24%`), `4,668` B tx, `22,258` stroops charged.
-- `ML-DSA-87` `execute_cold_recovery`: `6,905,095` CPU (`1.73%`), `11,852` B tx, old epoch-0 signer rejected with `Error(Contract, #6)`.
+- `OperatorEd25519` baseline: `3,476,270` CPU (`0.87%` of `400M`), `1,976` B post-sign tx, `888,487` stroops charged (first write).
+- `OperatorMlDsa44` withdrawal: `4,468,208`–`4,499,283` CPU (`1.12%`), `4,332`–`4,376` B post-sign tx (`+5,434` stroops / `+0.0005434 XLM` over Ed25519 baseline).
+- `SovereignMlDsa` (`ML-DSA-65`) post-lockdown withdrawal: `5,185,669` CPU (`1.30%`), `4,740` B post-sign tx, `22,326` stroops charged (`0.0022326 XLM`).
+- `Hybrid` (`Ed25519 + ML-DSA-65`) withdrawal: `6,117,853` CPU (`1.53%`), `4,980` B post-sign tx, `23,130` stroops charged (`0.0023130 XLM`).
+- `ML-DSA-87` `execute_cold_recovery`: `7,168,035` CPU (`1.79%`), `11,924` B post-sign tx, old epoch-0 signer rejected with `Error(Contract, #6)`.

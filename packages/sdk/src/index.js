@@ -1,3 +1,5 @@
+export { bytesToHex, sha256Bytes } from "./utils.js";
+
 export {
   CTX_COLD_RECOVERY,
   CTX_OPERATOR,
@@ -5,7 +7,6 @@ export {
   ML_DSA_SIZES,
   OPERATOR_SCHEME,
   PQ_SCHEME,
-  bytesToHex,
   encodeColdRecoveryWitnessSig,
   encodeHybridSig,
   encodeOperatorEd25519Sig,
@@ -13,12 +14,17 @@ export {
   encodeSovereignMlDsaSig,
   getMlDsaAlg,
   keygenMlDsa,
-  sha256Bytes,
+  normalizePqScheme,
   signMlDsa,
   verifyMlDsa,
 } from "./mldsa.js";
 
-export { extractContractErrorCode, prepareAndSignPqTransaction } from "./sim.js";
+export {
+  RestoreRequiredError,
+  createFailoverRpcServer,
+  extractContractErrorCode,
+  prepareAndSignPqTransaction,
+} from "./sim.js";
 
 export {
   buildCap67DepositFilters,

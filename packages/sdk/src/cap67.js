@@ -1,10 +1,11 @@
 import { Address, Contract, StrKey, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { sha256Bytes } from "./utils.js";
 
-const encoder = new TextEncoder();
+const MAX_U64 = 0xffff_ffff_ffff_ffffn;
 
 function packUint64BE(muxId) {
   const val = typeof muxId === "bigint" ? muxId : BigInt(muxId);
-  if (val < 0n || val > 0xffff_ffff_ffff_ffffn) {
+  if (val < 0n || val > MAX_U64) {
     throw new RangeError(`muxId must fit in u64 (0..2^64-1), got ${val}`);
   }
   const buf = new Uint8Array(8);
@@ -68,20 +69,23 @@ function decodeScVal(val) {
 }
 
 /**
- * Computes deterministic 32-byte attribution reference hash for `attribute_unallocated`.
+ * Computes canonical 32-byte attribution reference hash from `{ txHash, eventId }`.
+ * Requiring both prevents split-brain double attribution across event sources.
  */
-export async function computeAttributionRefHash({ txHash, eventId, opIndex = 0, eventIndex = 0 }) {
+export async function computeAttributionRefHash({ txHash, eventId }) {
   if (!txHash || typeof txHash !== "string") {
-    throw new TypeError("txHash is required to derive deterministic refHash");
+    throw new TypeError("txHash is required to derive canonical refHash");
   }
-  const preimage = eventId ? `${txHash}:${eventId}` : `${txHash}:${opIndex}:${eventIndex}`;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", encoder.encode(preimage));
-  return new Uint8Array(digest);
+  if (!eventId || typeof eventId !== "string") {
+    throw new TypeError("eventId is required to derive canonical refHash");
+  }
+  return sha256Bytes(`${txHash}:${eventId}`);
 }
 
 /**
  * Classifies one RPC event against CAP-0067 `transfer` / `mint` rules and a trusted SAC allowlist.
- * Returns `{ accepted: true, deposit }` or `{ accepted: false, reason }`.
+ * Fail-closed against failed calls, self-transfers, malformed XDR, out-of-range mux IDs,
+ * missing txHash/eventId, and untrusted SAC contracts.
  */
 export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedSacIds }) {
   if (!StrKey.isValidContract(vaultContractId)) {
@@ -92,62 +96,82 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
     throw new TypeError("allowedSacIds allowlist must contain at least one trusted SAC ID");
   }
 
-  const sacContractId = normalizeContractId(evt?.contractId);
+  if (!evt || evt.inSuccessfulContractCall === false) {
+    return { accepted: false, reason: "FAILED_CONTRACT_CALL" };
+  }
+
+  const sacContractId = normalizeContractId(evt.contractId);
   if (!sacContractId || !allowlist.has(sacContractId)) {
     return { accepted: false, reason: "UNTRUSTED_CONTRACT_ID" };
   }
 
-  const topics = (evt.topic ?? []).map(decodeScVal);
-  if (topics.length < 2) {
-    return { accepted: false, reason: "MISSING_TOPICS" };
-  }
-
-  const eventName = scValToNative(topics[0]);
+  let topics;
+  let eventName;
   let from = null;
-  let toScVal = null;
-
-  if (eventName === "transfer") {
-    if (topics.length < 3) {
-      return { accepted: false, reason: "MALFORMED_TRANSFER_TOPICS" };
-    }
-    from = Address.fromScVal(topics[1]).toString();
-    toScVal = topics[2];
-  } else if (eventName === "mint") {
-    toScVal = topics[1];
-  } else {
-    return { accepted: false, reason: "IGNORED_EVENT_TYPE" };
-  }
-
   let toAddress;
+  let muxId;
+  let amount;
+
   try {
+    topics = (evt.topic ?? []).map(decodeScVal);
+    if (topics.length < 2) {
+      return { accepted: false, reason: "MISSING_TOPICS" };
+    }
+
+    eventName = scValToNative(topics[0]);
+    let toScVal = null;
+
+    if (eventName === "transfer") {
+      if (topics.length < 3) {
+        return { accepted: false, reason: "MALFORMED_TRANSFER_TOPICS" };
+      }
+      from = Address.fromScVal(topics[1]).toString();
+      if (from === vaultContractId) {
+        return { accepted: false, reason: "SELF_TRANSFER" };
+      }
+      toScVal = topics[2];
+    } else if (eventName === "mint") {
+      toScVal = topics[1];
+    } else {
+      return { accepted: false, reason: "IGNORED_EVENT_TYPE" };
+    }
+
     toAddress = Address.fromScVal(toScVal).toString();
+    if (toAddress !== vaultContractId) {
+      return { accepted: false, reason: "WRONG_DESTINATION" };
+    }
+
+    const valNative = scValToNative(decodeScVal(evt.value));
+    if (
+      typeof valNative !== "object" ||
+      valNative === null ||
+      valNative.to_muxed_id === undefined ||
+      valNative.to_muxed_id === null
+    ) {
+      return { accepted: false, reason: "MISSING_MUXED_ID" };
+    }
+
+    muxId = BigInt(valNative.to_muxed_id);
+    if (muxId < 0n || muxId > MAX_U64) {
+      return { accepted: false, reason: "MUX_ID_OUT_OF_RANGE" };
+    }
+
+    amount = BigInt(valNative.amount);
+    if (amount <= 0n) {
+      return { accepted: false, reason: "NON_POSITIVE_AMOUNT" };
+    }
   } catch {
-    return { accepted: false, reason: "NON_ADDRESS_TARGET" };
-  }
-  if (toAddress !== vaultContractId) {
-    return { accepted: false, reason: "WRONG_DESTINATION" };
+    return { accepted: false, reason: "MALFORMED_EVENT" };
   }
 
-  const valNative = scValToNative(decodeScVal(evt.value));
-  if (
-    typeof valNative !== "object" ||
-    valNative === null ||
-    valNative.to_muxed_id === undefined ||
-    valNative.to_muxed_id === null
-  ) {
-    return { accepted: false, reason: "MISSING_MUXED_ID" };
+  if (typeof evt.txHash !== "string" || evt.txHash.length === 0) {
+    return { accepted: false, reason: "MISSING_TX_HASH" };
+  }
+  if (typeof evt.id !== "string" || evt.id.length === 0) {
+    return { accepted: false, reason: "MISSING_EVENT_ID" };
   }
 
-  const muxId = BigInt(valNative.to_muxed_id);
-  const amount = BigInt(valNative.amount);
-  if (amount <= 0n) {
-    return { accepted: false, reason: "NON_POSITIVE_AMOUNT" };
-  }
-
-  const txHash = evt.txHash ?? "";
-  const refHash = txHash
-    ? await computeAttributionRefHash({ txHash, eventId: evt.id })
-    : null;
+  const refHash = await computeAttributionRefHash({ txHash: evt.txHash, eventId: evt.id });
 
   return {
     accepted: true,
@@ -158,8 +182,8 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
       to: toAddress,
       muxId,
       amount,
-      txHash,
-      eventId: evt.id ?? null,
+      txHash: evt.txHash,
+      eventId: evt.id,
       ledger: evt.ledger ?? null,
       refHash,
     },

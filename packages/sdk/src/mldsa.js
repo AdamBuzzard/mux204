@@ -13,10 +13,12 @@ export const OPERATOR_SCHEME = Object.freeze({
 });
 
 export const ML_DSA_SIZES = Object.freeze({
-  [PQ_SCHEME.MlDsa44]: { name: "ML-DSA-44", pkBytes: 1312, sigBytes: 2420 },
-  [PQ_SCHEME.MlDsa65]: { name: "ML-DSA-65", pkBytes: 1952, sigBytes: 3309 },
-  [PQ_SCHEME.MlDsa87]: { name: "ML-DSA-87", pkBytes: 2592, sigBytes: 4627 },
+  [PQ_SCHEME.MlDsa44]: { name: "ML-DSA-44", pkBytes: 1312, skBytes: 2560, sigBytes: 2420 },
+  [PQ_SCHEME.MlDsa65]: { name: "ML-DSA-65", pkBytes: 1952, skBytes: 4032, sigBytes: 3309 },
+  [PQ_SCHEME.MlDsa87]: { name: "ML-DSA-87", pkBytes: 2592, skBytes: 4896, sigBytes: 4627 },
 });
+
+const VALID_PQ_SIG_LENGTHS = new Set([2420, 3309, 4627]);
 
 const encoder = new TextEncoder();
 
@@ -24,25 +26,40 @@ export const CTX_SOVEREIGN = encoder.encode("mux204:v1:sovereign");
 export const CTX_OPERATOR = encoder.encode("mux204:v1:operator");
 export const CTX_COLD_RECOVERY = encoder.encode("mux204:v1:cold_recovery");
 
+const SCHEME_TO_ID = new Map([
+  [PQ_SCHEME.MlDsa44, PQ_SCHEME.MlDsa44],
+  ["MlDsa44", PQ_SCHEME.MlDsa44],
+  [PQ_SCHEME.MlDsa65, PQ_SCHEME.MlDsa65],
+  ["MlDsa65", PQ_SCHEME.MlDsa65],
+  [PQ_SCHEME.MlDsa87, PQ_SCHEME.MlDsa87],
+  ["MlDsa87", PQ_SCHEME.MlDsa87],
+]);
+
 const SCHEME_TO_ALG = new Map([
   [PQ_SCHEME.MlDsa44, ml_dsa44],
-  ["MlDsa44", ml_dsa44],
   [PQ_SCHEME.MlDsa65, ml_dsa65],
-  ["MlDsa65", ml_dsa65],
   [PQ_SCHEME.MlDsa87, ml_dsa87],
-  ["MlDsa87", ml_dsa87],
 ]);
 
 /**
- * Resolves a numeric or string PqScheme identifier to its @noble/post-quantum instance.
+ * Normalizes numeric (`0|1|2`) or named (`"MlDsa44"|"MlDsa65"|"MlDsa87"`) PqScheme IDs.
+ * @param {number|string} scheme
+ */
+export function normalizePqScheme(scheme) {
+  const normalized = SCHEME_TO_ID.get(scheme);
+  if (normalized === undefined) {
+    throw new TypeError(`Unsupported ML-DSA scheme: ${String(scheme)}`);
+  }
+  return normalized;
+}
+
+/**
+ * Resolves a PqScheme identifier to its `@noble/post-quantum` algorithm instance.
  * @param {number|string} scheme
  */
 export function getMlDsaAlg(scheme) {
-  const alg = SCHEME_TO_ALG.get(scheme);
-  if (!alg) {
-    throw new Error(`Unsupported ML-DSA scheme: ${String(scheme)}`);
-  }
-  return alg;
+  const normalized = normalizePqScheme(scheme);
+  return SCHEME_TO_ALG.get(normalized);
 }
 
 /**
@@ -61,21 +78,25 @@ export function keygenMlDsa(scheme, seed32) {
 
 /**
  * Signs a 32-byte Soroban auth payload with domain-separated FIPS 204 context bytes.
- * Uses @noble/post-quantum v0.5.0+ argument order: sign(msg, secretKey, { context }).
+ * Validates expanded secretKey length so callers never pass a raw 32-byte seed.
  * @param {number|string} scheme
  * @param {Uint8Array} payload32
  * @param {Uint8Array} secretKey
  * @param {Uint8Array} [contextBytes]
  */
 export function signMlDsa(scheme, payload32, secretKey, contextBytes = CTX_SOVEREIGN) {
+  const id = normalizePqScheme(scheme);
+  const sizes = ML_DSA_SIZES[id];
   if (!(payload32 instanceof Uint8Array) || payload32.length !== 32) {
     throw new TypeError("payload32 must be a 32-byte Uint8Array");
+  }
+  if (!(secretKey instanceof Uint8Array) || secretKey.length !== sizes.skBytes) {
+    throw new TypeError(`${sizes.name} secretKey must be ${sizes.skBytes} bytes`);
   }
   if (!(contextBytes instanceof Uint8Array) || contextBytes.length > 255) {
     throw new TypeError("contextBytes must be a Uint8Array of at most 255 bytes");
   }
-  const alg = getMlDsaAlg(scheme);
-  return alg.sign(payload32, secretKey, { context: contextBytes });
+  return SCHEME_TO_ALG.get(id).sign(payload32, secretKey, { context: contextBytes });
 }
 
 /**
@@ -87,31 +108,28 @@ export function signMlDsa(scheme, payload32, secretKey, contextBytes = CTX_SOVER
  * @param {Uint8Array} [contextBytes]
  */
 export function verifyMlDsa(scheme, signature, payload32, publicKey, contextBytes = CTX_SOVEREIGN) {
-  const alg = getMlDsaAlg(scheme);
-  return alg.verify(signature, payload32, publicKey, { context: contextBytes });
-}
-
-/**
- * Encodes raw bytes as lowercase hex without relying on Node-only Buffer.
- * @param {Uint8Array} bytes
- */
-export function bytesToHex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-/**
- * Computes raw 32-byte SHA-256 using WebCrypto (Node 20+ & browser compatible).
- * @param {Uint8Array|string} input
- */
-export async function sha256Bytes(input) {
-  const bytes = typeof input === "string" ? encoder.encode(input) : input;
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
-  return new Uint8Array(digest);
+  const id = normalizePqScheme(scheme);
+  const sizes = ML_DSA_SIZES[id];
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== sizes.pkBytes) {
+    throw new TypeError(`${sizes.name} publicKey must be ${sizes.pkBytes} bytes`);
+  }
+  if (!(signature instanceof Uint8Array) || signature.length !== sizes.sigBytes) {
+    return false;
+  }
+  return SCHEME_TO_ALG.get(id).verify(signature, payload32, publicKey, { context: contextBytes });
 }
 
 function assertBytesLength(value, expected, label) {
   if (!(value instanceof Uint8Array) || value.length !== expected) {
     throw new TypeError(`${label} must be ${expected} bytes`);
+  }
+}
+
+function assertValidPqSig(pqSig) {
+  if (!(pqSig instanceof Uint8Array) || !VALID_PQ_SIG_LENGTHS.has(pqSig.length)) {
+    throw new TypeError(
+      `pqSig must be a valid FIPS 204 ML-DSA signature (2420, 3309, or 4627 bytes)`,
+    );
   }
 }
 
@@ -137,9 +155,7 @@ export function encodeOperatorMlDsa44Sig(opId32, pqSig) {
 
 export function encodeSovereignMlDsaSig(pqPkHash32, pqSig) {
   assertBytesLength(pqPkHash32, 32, "pqPkHash32");
-  if (!(pqSig instanceof Uint8Array)) {
-    throw new TypeError("pqSig must be a Uint8Array");
-  }
+  assertValidPqSig(pqSig);
   return xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol("SovereignMlDsa"),
     xdr.ScVal.scvBytes(pqPkHash32),
@@ -151,9 +167,7 @@ export function encodeHybridSig(edPk32, edSig64, pqPkHash32, pqSig) {
   assertBytesLength(edPk32, 32, "edPk32");
   assertBytesLength(edSig64, 64, "edSig64");
   assertBytesLength(pqPkHash32, 32, "pqPkHash32");
-  if (!(pqSig instanceof Uint8Array)) {
-    throw new TypeError("pqSig must be a Uint8Array");
-  }
+  assertValidPqSig(pqSig);
   return xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol("Hybrid"),
     xdr.ScVal.scvBytes(edPk32),
@@ -164,15 +178,13 @@ export function encodeHybridSig(edPk32, edSig64, pqPkHash32, pqSig) {
 }
 
 export function encodeColdRecoveryWitnessSig(scheme, rawPk, pqSig) {
-  const sizes = ML_DSA_SIZES[scheme];
-  if (!sizes) {
-    throw new TypeError(`Unsupported PqScheme: ${String(scheme)}`);
-  }
+  const schemeId = normalizePqScheme(scheme);
+  const sizes = ML_DSA_SIZES[schemeId];
   assertBytesLength(rawPk, sizes.pkBytes, `${sizes.name} public key`);
   assertBytesLength(pqSig, sizes.sigBytes, `${sizes.name} signature`);
   return xdr.ScVal.scvVec([
     xdr.ScVal.scvSymbol("ColdRecoveryWitness"),
-    xdr.ScVal.scvU32(scheme),
+    xdr.ScVal.scvU32(schemeId),
     xdr.ScVal.scvBytes(rawPk),
     xdr.ScVal.scvBytes(pqSig),
   ]);

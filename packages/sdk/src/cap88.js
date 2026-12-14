@@ -26,7 +26,7 @@ function decodeHeaderScpValue(input) {
 
 /**
  * Extracts Protocol 30 CAP-0088 millisecond closeTime from a Stellar LedgerHeader
- * (handling both `getLatestLedger` and `getLedgers` XDR shapes), falling back
+ * (handling both `stellarValueSignedMs` and `stellarValueEmptyTxSetMs`), falling back
  * to `closeTime * 1000n` when reading pre-CAP-0088 headers.
  */
 export function extractCloseTimeMs(headerInput) {
@@ -37,6 +37,17 @@ export function extractCloseTimeMs(headerInput) {
   if (ext?.type === "stellarValueSignedMs" && ext.signedMsValue?.closeTimeMs !== undefined) {
     return {
       closeTimeMs: BigInt(ext.signedMsValue.closeTimeMs),
+      hasMillisecondPrecision: true,
+      rawCloseTimeSec,
+    };
+  }
+
+  if (
+    ext?.type === "stellarValueEmptyTxSetMs" &&
+    ext.proposedMsValue?.closeTimeMs !== undefined
+  ) {
+    return {
+      closeTimeMs: BigInt(ext.proposedMsValue.closeTimeMs),
       hasMillisecondPrecision: true,
       rawCloseTimeSec,
     };

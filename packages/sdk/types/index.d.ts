@@ -1,0 +1,188 @@
+import type {
+  Account,
+  Keypair,
+  Transaction,
+  rpc,
+  xdr,
+} from "@stellar/stellar-sdk";
+
+export type PqSchemeId = 0 | 1 | 2;
+export type PqSchemeInput = PqSchemeId | "MlDsa44" | "MlDsa65" | "MlDsa87";
+export type OperatorSchemeId = 0 | 1;
+
+export const PQ_SCHEME: Readonly<{ MlDsa44: 0; MlDsa65: 1; MlDsa87: 2 }>;
+export const OPERATOR_SCHEME: Readonly<{ Ed25519: 0; MlDsa44: 1 }>;
+export const ML_DSA_SIZES: Readonly<
+  Record<PqSchemeId, { name: string; pkBytes: number; skBytes: number; sigBytes: number }>
+>;
+
+export const CTX_SOVEREIGN: Uint8Array;
+export const CTX_OPERATOR: Uint8Array;
+export const CTX_COLD_RECOVERY: Uint8Array;
+
+export function bytesToHex(bytes: Uint8Array): string;
+export function sha256Bytes(input: Uint8Array | string): Promise<Uint8Array>;
+
+export function normalizePqScheme(scheme: PqSchemeInput): PqSchemeId;
+export function keygenMlDsa(
+  scheme: PqSchemeInput,
+  seed32?: Uint8Array,
+): { publicKey: Uint8Array; secretKey: Uint8Array };
+export function signMlDsa(
+  scheme: PqSchemeInput,
+  payload32: Uint8Array,
+  secretKey: Uint8Array,
+  contextBytes?: Uint8Array,
+): Uint8Array;
+export function verifyMlDsa(
+  scheme: PqSchemeInput,
+  signature: Uint8Array,
+  payload32: Uint8Array,
+  publicKey: Uint8Array,
+  contextBytes?: Uint8Array,
+): boolean;
+
+export function encodeOperatorEd25519Sig(opId32: Uint8Array, edSig64: Uint8Array): xdr.ScVal;
+export function encodeOperatorMlDsa44Sig(opId32: Uint8Array, pqSig: Uint8Array): xdr.ScVal;
+export function encodeSovereignMlDsaSig(pqPkHash32: Uint8Array, pqSig: Uint8Array): xdr.ScVal;
+export function encodeHybridSig(
+  edPk32: Uint8Array,
+  edSig64: Uint8Array,
+  pqPkHash32: Uint8Array,
+  pqSig: Uint8Array,
+): xdr.ScVal;
+export function encodeColdRecoveryWitnessSig(
+  scheme: PqSchemeInput,
+  rawPk: Uint8Array,
+  pqSig: Uint8Array,
+): xdr.ScVal;
+
+export class RestoreRequiredError extends Error {
+  restorePreamble: rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"];
+  constructor(
+    message: string,
+    restorePreamble: rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"],
+  );
+}
+
+export function createFailoverRpcServer(urls: string[], opts?: rpc.Server.Options): rpc.Server;
+export function extractContractErrorCode(
+  rawEvents?: Array<string | xdr.DiagnosticEvent>,
+): number | null;
+
+export interface PrepareAndSignOptions {
+  server: rpc.Server;
+  tx: Transaction;
+  vaultContractId: string;
+  signPayload: (
+    payload32: Uint8Array,
+    context: { entry: xdr.SorobanAuthorizationEntry; preimage: xdr.HashIdPreimage },
+  ) => Promise<xdr.ScVal | { signatureScVal: xdr.ScVal; address?: string }> | xdr.ScVal;
+  extraSigners?: Array<{
+    address: string;
+    signer: Parameters<typeof import("@stellar/stellar-sdk").authorizeEntry>[1];
+  }>;
+  feePayerKeypair?: Keypair;
+  networkPassphrase: string;
+  expirationLeadLedgers?: number;
+}
+
+export interface PreparedPqTransaction {
+  tx: Transaction;
+  txHash: string;
+  xdrBase64: string;
+  cpuInstructions: number;
+  diskReadBytes: number;
+  writeBytes: number;
+  minResourceFee: number;
+  totalFeeStroops: number;
+  txBytes: number;
+  validUntilLedger: number;
+  sim1: rpc.Api.SimulateTransactionSuccessResponse;
+  sim2: rpc.Api.SimulateTransactionSuccessResponse;
+}
+
+export function prepareAndSignPqTransaction(
+  options: PrepareAndSignOptions,
+): Promise<PreparedPqTransaction>;
+
+export function encodeMuxedContractAddress(
+  contractId: string,
+  muxId: bigint | number | string,
+): string;
+export function decodeMuxedContractAddress(wAddress: string): {
+  contractId: string;
+  muxId: bigint;
+  versionByte: number;
+  rawPayloadBytes: Uint8Array;
+};
+
+export function computeAttributionRefHash(input: {
+  txHash: string;
+  eventId: string;
+}): Promise<Uint8Array>;
+
+export interface Cap67Deposit {
+  kind: "transfer" | "mint";
+  sacContractId: string;
+  from: string | null;
+  to: string;
+  muxId: bigint;
+  amount: bigint;
+  txHash: string;
+  eventId: string;
+  ledger: number | null;
+  refHash: Uint8Array;
+}
+
+export function classifyCap67DepositEvent(
+  evt: unknown,
+  opts: { vaultContractId: string; allowedSacIds: Iterable<string> },
+): Promise<
+  | { accepted: true; deposit: Cap67Deposit }
+  | { accepted: false; reason: string }
+>;
+
+export function parseCap67DepositEvents(
+  events: unknown[],
+  opts: { vaultContractId: string; allowedSacIds: Iterable<string> },
+): Promise<Cap67Deposit[]>;
+
+export function buildCap67DepositFilters(opts: {
+  vaultContractId: string;
+  allowedSacIds: Iterable<string>;
+}): rpc.Api.EventFilter[];
+
+export function extractCloseTimeMs(headerInput: unknown): {
+  closeTimeMs: bigint;
+  hasMillisecondPrecision: boolean;
+  rawCloseTimeSec: bigint;
+};
+
+export interface SubmitOperationsOptions {
+  server: rpc.Server;
+  sourceAccount: Account;
+  vaultContractId?: string;
+  signPayload?: PrepareAndSignOptions["signPayload"];
+  extraSigners?: PrepareAndSignOptions["extraSigners"];
+  feePayerKeypair?: Keypair;
+  networkPassphrase: string;
+  baseFee?: string | number;
+  timeoutSeconds?: number;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  expirationLeadLedgers?: number;
+}
+
+export function submitOperations(
+  operations: Array<string | xdr.Operation>,
+  options: SubmitOperationsOptions,
+): Promise<{
+  status: "confirmed" | "failed" | "retryable" | "unknown";
+  txHash: string;
+  ledger?: number;
+  result?: rpc.Api.GetTransactionResponse;
+  sendResult?: rpc.Api.SendTransactionResponse;
+  prepared?: PreparedPqTransaction;
+  error?: string;
+}>;

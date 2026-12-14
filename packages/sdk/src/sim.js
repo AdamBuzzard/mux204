@@ -7,7 +7,19 @@ import {
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
-import { bytesToHex } from "./mldsa.js";
+import { bytesToHex } from "./utils.js";
+
+/**
+ * Thrown when Soroban RPC reports archived ledger footprint entries requiring
+ * `restoreFootprint` before transaction execution can succeed.
+ */
+export class RestoreRequiredError extends Error {
+  constructor(message, restorePreamble) {
+    super(message);
+    this.name = "RestoreRequiredError";
+    this.restorePreamble = restorePreamble;
+  }
+}
 
 function getCredentialAddress(entry) {
   const creds = entry?.credentials;
@@ -23,23 +35,82 @@ function getCredentialAddress(entry) {
   return null;
 }
 
-function buildDiagnosticDetail(rawSim) {
-  const diag = rawSim.events ?? [];
+function getCredentialSignature(entry) {
+  const creds = entry?.credentials;
+  if (!creds) return null;
+  if (creds.type === "sorobanCredentialsAddressWithDelegates") {
+    return creds.value.addressCredentials.signature;
+  }
+  return creds.value?.signature ?? null;
+}
+
+function buildDiagnosticDetail(sim) {
+  const diag = sim?.events ?? [];
   return diag.length > 0 ? ` (${diag.length} diagnostic events)` : "";
+}
+
+function isRetryableTransportError(err) {
+  const status = err?.status ?? err?.response?.status;
+  if (status === 429 || (typeof status === "number" && status >= 500)) {
+    return true;
+  }
+  const msg = String(err?.message ?? err ?? "");
+  return /fetch|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|429|50[234]/i.test(msg);
+}
+
+/**
+ * Wraps multiple Soroban RPC URLs behind a Proxy implementing `rpc.Server` methods
+ * with sequential failover on transient network, timeout, 429, or 5xx failures.
+ * @param {string[]} urls
+ * @param {object} [opts]
+ */
+export function createFailoverRpcServer(urls, opts = {}) {
+  if (!Array.isArray(urls) || urls.length === 0) {
+    throw new TypeError("urls must contain at least one Soroban RPC URL");
+  }
+  const servers = urls.map((u) => new rpc.Server(u, opts));
+  let activeIdx = 0;
+
+  return new Proxy(servers[0], {
+    get(_target, prop) {
+      const sample = servers[activeIdx][prop];
+      if (typeof sample !== "function") {
+        return sample;
+      }
+      return async (...args) => {
+        let lastErr;
+        for (let offset = 0; offset < servers.length; offset++) {
+          const idx = (activeIdx + offset) % servers.length;
+          const srv = servers[idx];
+          try {
+            const res = await srv[prop](...args);
+            activeIdx = idx;
+            return res;
+          } catch (err) {
+            lastErr = err;
+            if (!isRetryableTransportError(err) || offset === servers.length - 1) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr;
+      };
+    },
+  });
 }
 
 /**
  * Decodes Soroban DiagnosticEvent entries to recover underlying `Error(Contract, #N)`
  * codes when `__check_auth` rejections surface as top-level `Error(Auth, InvalidAction)`.
- * @param {Array<string|xdr.DiagnosticEvent>} [rawEvents]
+ * @param {Array<string|import("@stellar/stellar-sdk").xdr.DiagnosticEvent>} [rawEvents]
  * @returns {number|null}
  */
 export function extractContractErrorCode(rawEvents = []) {
   for (const item of rawEvents) {
     try {
-      const diag =
+      const decoded =
         typeof item === "string" ? xdr.DiagnosticEvent.fromXdr(item, "base64") : item;
-      const topics = diag?.event?.body?.value?.topics ?? [];
+      const topics = decoded?.event?.body?.value?.topics ?? [];
       if (topics.length < 2) continue;
       if (scValToNative(topics[0]) !== "error") continue;
       const err = scValToNative(topics[1]);
@@ -55,12 +126,11 @@ export function extractContractErrorCode(rawEvents = []) {
 
 /**
  * Executes Protocol 30 two-pass enforcing simulation for custom `__check_auth` smart accounts:
- *   Pass 1: recording simulation discovers exact invocation auth trees + latestLedger.
- *   Sign:   signs each vault auth entry via `authorizeEntry(..., { signatureScVal })`
- *           with a positive `signatureExpirationLedger`.
- *   Pass 2: `simulateTransaction(..., undefined, "enforce")` executes the real WASM
+ *   Pass 1: public `simulateTransaction` (recording) discovers auth tree + `latestLedger`.
+ *   Sign:   signs matching `vaultContractId` auth entries with positive expiration ledger.
+ *   Pass 2: public `simulateTransaction(signedTx, undefined, "enforce")` executes real WASM
  *           `__check_auth` and ML-DSA host verification before metering final resources.
- *   Build:  assembles the final transaction without overwriting signed `op.auth`.
+ *   Build:  assembles the final transaction without losing inclusion fees or signed `op.auth`.
  */
 export async function prepareAndSignPqTransaction({
   server,
@@ -68,6 +138,7 @@ export async function prepareAndSignPqTransaction({
   vaultContractId,
   signPayload,
   extraSigners = [],
+  feePayerKeypair,
   networkPassphrase,
   expirationLeadLedgers = 100,
 }) {
@@ -83,6 +154,12 @@ export async function prepareAndSignPqTransaction({
   const sim1 = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim1)) {
     throw new Error(`Pass 1 recording simulation failed: ${sim1.error}`);
+  }
+  if (rpc.Api.isSimulationRestore(sim1)) {
+    throw new RestoreRequiredError(
+      "Contract or signer entries expired; restoreFootprint required before Pass 1",
+      sim1.restorePreamble,
+    );
   }
 
   const validUntilLedger = Number(sim1.latestLedger) + Number(expirationLeadLedgers);
@@ -121,10 +198,11 @@ export async function prepareAndSignPqTransaction({
     }),
   );
 
+  // CRITICAL: Omit `sorobanData` when building `signedTx` so `assembleTransaction(signedTx, sim2)`
+  // never subtracts `sim1.resourceFee` from the caller's inclusion fee (`[CRIT-01]`).
   const invokeOp = tx.operations[invokeIdx];
   const signedTx = TransactionBuilder.cloneFrom(tx, {
     fee: tx.fee,
-    sorobanData: sim1.transactionData.build(),
     networkPassphrase,
   })
     .clearOperations()
@@ -137,24 +215,30 @@ export async function prepareAndSignPqTransaction({
     )
     .build();
 
-  // Pass 2 MUST run in "enforce" mode so Soroban Host actually executes `__check_auth`
-  // and sizes CPU/RAM/bandwidth footprint for real ML-DSA verification.
-  const rawSim2 = await server._simulateTransaction(signedTx, undefined, "enforce");
-  if (typeof rawSim2.error === "string") {
-    const code = extractContractErrorCode(rawSim2.events);
+  // Pass 2 uses public `simulateTransaction(..., undefined, "enforce")` so Soroban Host
+  // runs the full WASM `__check_auth` & ML-DSA verify path and returns accurate resources.
+  const sim2 = await server.simulateTransaction(signedTx, undefined, "enforce");
+  if (rpc.Api.isSimulationError(sim2)) {
+    const code = extractContractErrorCode(sim2.events);
     const codeSuffix = code !== null ? ` [Error(Contract, #${code})]` : "";
     const err = new Error(
-      `Pass 2 enforcing simulation rejected signature/auth: ${rawSim2.error}${codeSuffix}${buildDiagnosticDetail(rawSim2)}`,
+      `Pass 2 enforcing simulation rejected signature/auth: ${sim2.error}${codeSuffix}${buildDiagnosticDetail(sim2)}`,
     );
     if (code !== null) {
       err.contractErrorCode = code;
     }
     throw err;
   }
+  if (rpc.Api.isSimulationRestore(sim2)) {
+    throw new RestoreRequiredError(
+      "Entries archived during Pass 2 enforcing simulation; restoreFootprint required",
+      sim2.restorePreamble,
+    );
+  }
 
-  const finalTx = rpc.assembleTransaction(signedTx, rawSim2).build();
+  const finalTx = rpc.assembleTransaction(signedTx, sim2).build();
 
-  // Defensive parity check: `assembleTransaction` must preserve every signed `op.auth` entry.
+  // Verify signed `op.auth` preservation across `assembleTransaction`.
   const finalAuth = finalTx.operations[0]?.auth ?? [];
   if (finalAuth.length !== signedAuth.length) {
     throw new Error(
@@ -163,15 +247,19 @@ export async function prepareAndSignPqTransaction({
   }
   for (const entry of finalAuth) {
     if (getCredentialAddress(entry) === vaultContractId) {
-      const sig = entry.credentials.value.signature;
+      const sig = getCredentialSignature(entry);
       if (!sig || sig.type === "scvVoid") {
         throw new Error("assembleTransaction dropped vault signatureScVal");
       }
     }
   }
 
-  const sorobanData = xdr.SorobanTransactionData.fromXdr(rawSim2.transactionData, "base64");
-  const resources = sorobanData.resources;
+  if (feePayerKeypair) {
+    finalTx.sign(feePayerKeypair);
+  }
+
+  const builtSorobanData = sim2.transactionData.build();
+  const resources = builtSorobanData.resources;
   const rawXdrBytes = finalTx.toEnvelope().toXdr();
 
   return {
@@ -181,11 +269,11 @@ export async function prepareAndSignPqTransaction({
     cpuInstructions: Number(resources.instructions),
     diskReadBytes: Number(resources.diskReadBytes),
     writeBytes: Number(resources.writeBytes),
-    minResourceFee: Number(rawSim2.minResourceFee),
+    minResourceFee: Number(sim2.minResourceFee),
     totalFeeStroops: Number(finalTx.fee),
     txBytes: rawXdrBytes.length,
     validUntilLedger,
     sim1,
-    rawSim2,
+    sim2,
   };
 }

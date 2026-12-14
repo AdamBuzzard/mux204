@@ -1,4 +1,4 @@
-# Protocol 30 Live Testnet Spike Results
+# Protocol 30 Live Testnet Spike Results (Hardened Build)
 
 Measured end-to-end on live Stellar Testnet (`https://soroban-testnet.stellar.org`) on `2026-12-14` via `scripts/testnet-spike.mjs`.
 
@@ -6,14 +6,15 @@ Measured end-to-end on live Stellar Testnet (`https://soroban-testnet.stellar.or
 
 | Item | Value |
 | --- | --- |
-| Vault Contract ID | `CA3X5ELS2M7SJWVPDBZNZQUI4VWM27SYPZPGX6AAPZROUX4HRCOUPLWL` |
-| Optimized WASM Size | `32,496` bytes (`wasm32v1-none`) |
-| WASM SHA-256 | `0ca7d880385b59482cc1a7035ea25370b7df3095274104ac1e6914fb806f7e33` |
-| Deploy Tx Hash | `931cea51bbaebf013ad64ab0ee08a5eab931fe2acffcd99fa6cd3c88bb6f22a3` |
+| Vault Contract ID | `CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS` |
+| Contract Version / Meta | `binver = 0.1.0`, `source_repo = github:AdamBuzzard/mux204` |
+| Optimized WASM Size | `39,753` bytes (`wasm32v1-none`) |
+| WASM SHA-256 | `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5` |
+| Deploy Tx Hash | `7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d` |
 | Native XLM SAC | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` |
-| Classic Testnet `TUSD` SAC | `CDOT3ABZIZ42C43HIVMHMOLDY6T7PKHTTZQYS5POBAPCZKVVD4Y3EW57` |
+| Classic Testnet `TUSD` SAC | `CBWYGDDKPT6AN4GHYWU574QSWCBIXHXWX5KYRIWF2MKSYK55FWRHDATZ` |
 
-## Network Reference Limits
+## Network Reference Limits & Microbenchmark Context
 
 Verified from live Mainnet settings (`stellar network settings --network mainnet`):
 
@@ -21,29 +22,44 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 - Max transaction envelope size: `132,096` bytes
 - Max contract binary size: `131,072` bytes
 
-## Live Proof Matrix (7 / 7 Passed)
+**Isolated host crypto vs. full end-to-end transaction cost:** Isolated Protocol 30 host verification (`ml_dsa_65_verify`) executes in ~`2.54M` CPU (`~2.72M` with host `Val` deserialization, vs. `3.00M` for `secp256r1` passkey). All table values below report **full end-to-end Pass-2 enforcing transaction CPU**, **post-sign broadcast envelope bytes**, and **actual stroops charged on live Testnet** (including WASM load, `__check_auth` validation, persistent storage reads/writes, and SAC `transfer`).
 
-| Proof | Action & Cryptographic Path | Outcome | Pass-2 Enforcing CPU (`% of 400M`) | Envelope Bytes (`% of 132,096 B`) | Fee Charged (Stroops / XLM) | Live Testnet Tx Hash / Error |
+## Live Proof Matrix (Hardened Build)
+
+| Proof | Action & Cryptographic Path | Outcome | Full-Tx CPU (`% of 400M`) | Post-Sign Bytes (`% of 132,096 B`) | Fee Charged (Stroops / XLM) | Live Testnet Tx Hash / Error |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1a | Passive XLM SAC `transfer` -> `W...` (`mux_id = 1042`) | Confirmed | — | — | — | `8a521e5f7a25a1f4a3dc3cafa042b3def81483e0a0027ae8e5650a3b5908cb1c` |
-| 1b | Classic `TUSD` issuer `transfer` -> `W...` (CAP-0067 `mint`) | Confirmed | — | — | — | `298d7502c465fc1a131638a80c494acd7c5f99f973363f05e9141d21e7af0c48` |
-| 1c | CAP-0067 Fake-SAC filter + CAP-0088 `closeTimeMs` + `attribute_unallocated` (XLM & TUSD) | Confirmed | — | — | — | XLM `f50dececff6aad9f4a78c90bae61ddf0568c671c6395fdd58ed49546cda8a24a` / TUSD `39677d84969185ae57c39801bc5287bd3e4a701055075a0ff9890f284ea4cbd7` |
-| 2 | Hybrid `AND` (`Ed25519` + `ML-DSA-65`) `withdraw_from_sub` via `submitOperations` | Confirmed | `5,835,705` (`1.46%`) | `4,908` (`3.72%`) | `23,044` (`0.0023044`) | `258502c722133cc59f465f82358287098ff12e1bd4e57ba2c768950248a95276` |
+| 1a | Passive XLM SAC `transfer` -> `W...` (`mux_id = 1042`) | Confirmed | — | — | — | `235cfeef76f553c9a0d267c4b1072a0505740e9c292fe51f00d2993ba4b46bee` |
+| 1b | Classic `TUSD` issuer `transfer` -> `W...` (CAP-0067 `mint`) | Confirmed | — | — | — | `202bf9a6f3fc495489f0c21c45d5db54ea3bb881e8f7c21c2a8bbe057601d1ac` |
+| 1c | CAP-0067 Fake-SAC filter + CAP-0088 `closeTimeMs` + `attribute_unallocated` (XLM & TUSD) | Confirmed | — | — | — | XLM `001b3dc988884e73a602188e6c443aaeb86281dbd2c730ab458c738c7a7e38e4` / TUSD `6a1613217ce9e5e683cac0e8e547819a64ebe48fcb7b4d3bf36ac71a25799e29` |
+| 2 | Hybrid `AND` (`Ed25519` + `ML-DSA-65`) `withdraw_from_sub` via `submitOperations` | Confirmed | `6,117,853` (`1.53%`) | `4,980` (`3.77%`) | `23,130` (`0.0023130`) | `fff627c0d69fb532b5f38eab484236951539cf3ee63867ad2b4dff4927fbf4a6` |
 | 3 | `[CRIT-02]` Direct external `XLM_SAC.transfer(vault, recipient)` with valid Hybrid key | Rejected (`enforce`) | — | — | — | `Error(Contract, #4)` (`DirectExternalCallForbidden`) |
-| 4 | 1-tx Q-Day Lockdown (`activate_pq_only_mode`) via Hybrid `AND` | Confirmed | `5,456,286` (`1.36%`) | `4,236` (`3.21%`) | `16,119` (`0.0016119`) | `0f80770175a8c72fadf8a9f99127cf7057197ef25616d1c57e53d9e4afd00360` |
+| 4a | **Classical `OperatorEd25519` Baseline** `withdraw_from_sub` (first persistent `OperatorSpend` write) | Confirmed | `3,476,270` (`0.87%`) | `1,976` (`1.50%`) | `888,487` (`0.0888487`) | `a266f663e995e91072e1f1708a34188358b3ec27c92c0f57100527c8657730e4` |
+| 4b | 1-tx Q-Day Lockdown (`activate_pq_only_mode`) via Hybrid `AND` | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | `49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7` |
 | 5 | Post-lockdown classical `OperatorEd25519` `withdraw_from_sub` | Rejected (`enforce`) | — | — | — | `Error(Contract, #8)` (`PqOnlyModeActive`) |
-| 6a | Post-lockdown `OperatorMlDsa44` XLM `withdraw_from_sub` (first persistent spend window write) | Confirmed | `4,103,329` (`1.03%`) | `4,116` (`3.12%`) | `677,353` (`0.0677353`) | `d216c31677dc735bdaee38dba4e8099ae6ee0fe8de275169667426910dc2f5d2` |
-| 6b | Post-lockdown `OperatorMlDsa44` `TUSD` `withdraw_from_sub` (independent token cap) | Confirmed | `4,134,405` (`1.03%`) | `4,160` (`3.15%`) | `677,577` (`0.0677577`) | `707e2387e5a7028d0618342d9ab7c97ee47117defa4b59eaa42584bbee5618b9` |
+| 6a | Post-lockdown `OperatorMlDsa44` XLM `withdraw_from_sub` (first persistent `OperatorSpend` write) | Confirmed | `4,468,208` (`1.12%`) | `4,332` (`3.28%`) | `893,921` (`0.0893921`) | `d4af289839c7262334ceba26c4825f6acac9bcf510cf31dfe38312d3c971a020` |
+| 6b | Post-lockdown `OperatorMlDsa44` `TUSD` `withdraw_from_sub` (independent token cap) | Confirmed | `4,499,283` (`1.12%`) | `4,376` (`3.31%`) | `894,145` (`0.0894145`) | `ae4cffcb285f68f63bc49c7302bc8962bdd776dbcdb20d012b58fc8b5c83b93a` |
 | 6c | Post-lockdown `OperatorMlDsa44` over `per_tx_cap` | Rejected (`enforce`) | — | — | — | `Error(Contract, #13)` (`PerTxCapExceeded`) |
-| 6d | Post-lockdown pure `SovereignMlDsa` (`ML-DSA-65`) `withdraw_from_sub` | Confirmed | `4,963,177` (`1.24%`) | `4,668` (`3.53%`) | `22,258` (`0.0022258`) | `e6814e546cdce63c580eb4d300405f61a9bc072307f94069714bdd26736a5db7` |
-| 7 | `81×` hash-committed `ML-DSA-87` `execute_cold_recovery` + epoch `0 -> 1` wipe + old key check | Confirmed / Old key rejected | `6,905,095` (`1.73%`) | `11,852` (`8.97%`) | `5,355,976` (`0.5355976`) | `c86c98a7c5b96b8c6666a4975cecfca163c908a663fd09759785ac28ca3ae199` / Old key: `Error(Contract, #6)` |
+| 6d | Post-lockdown pure `SovereignMlDsa` (`ML-DSA-65`) `withdraw_from_sub` | Confirmed | `5,185,669` (`1.30%`) | `4,740` (`3.59%`) | `22,326` (`0.0022326`) | `c7ca13e4622d1d0b05437e69fb128960a1df476a0ccbd4a9cb9c06e311c97a88` |
+| 6e | 7-day timelocked `propose_upgrade` + premature `execute_upgrade` attempt | Proposed / Rejected | — | — | — | `d9a812aebc8bcf59af1fad00c7c029065f81b615c698ec7971c0bf39d06fa2da` / `Error(Contract, #37)` |
+| 7 | `81×` hash-committed `ML-DSA-87` `execute_cold_recovery` + epoch `0 -> 1` wipe + old key check | Confirmed / Old key rejected | `7,168,035` (`1.79%`) | `11,924` (`9.03%`) | `5,425,108` (`0.5425108`) | `6ce8686565ceb014b3e0073c96f77f48f152ee8b593e32d9097adc6d7f0ea94a` / Old key: `Error(Contract, #6)` |
 
-Note on fee variance: `Proof 2` (`0.0023044 XLM`), `Proof 4` (`0.0016119 XLM`), and `Proof 6d` (`0.0022258 XLM`) update existing state. `Proof 6a/6b` (`~0.0677 XLM`) and `Proof 7` (`0.5356 XLM`) allocate new persistent storage entries (`OperatorSpend` for each `(epoch, op_id, token)` and the new epoch `Sovereign` `1,952`-byte public key).
+### Apples-to-Apples Cryptographic Deltas (Live Testnet)
+
+1. **`OperatorEd25519` vs. `OperatorMlDsa44` (Proof 4a vs. Proof 6a, identical first-write XLM path):**
+   - CPU delta: `+991,938` instructions (`3.48M -> 4.47M`, `+0.25%` of the 400M cap).
+   - Size delta: `+2,356` bytes (`1,976 B -> 4,332 B`).
+   - Fee delta: **`+5,434` stroops (`+0.0005434 XLM`)**. Post-quantum operator signing adds essentially zero dollar cost over classical Ed25519.
+2. **`SovereignMlDsa(65)` vs. `Hybrid(Ed25519 + ML-DSA-65)` (Proof 6d vs. Proof 2):**
+   - Fee delta: `+804` stroops (`0.0022326 -> 0.0023130 XLM`).
+3. **`81×` Cold Key Rent Compression (`ColdRecoveryPkHash`):**
+   - Keeping the `2,592`-byte `ML-DSA-87` public key off instance storage as a `32`-byte SHA-256 digest reduces idle on-chain key footprint by `81×` (`2,592 B -> 32 B`) until emergency recovery is invoked (`Proof 7`).
+
+Note on fee variance: Proofs `2` (`0.0023130 XLM`), `4b` (`0.0016218 XLM`), and `6d` (`0.0022326 XLM`) update existing state. Proofs `4a` (`0.0888487 XLM`), `6a/6b` (`~0.0894 XLM`), and `7` (`0.5425108 XLM`) create new persistent ledger entries (`OperatorSpend` per `(epoch, op_id, gen, token)` and the new epoch `Sovereign` `1,952`-byte public key).
 
 ## Protocol 30 Feature Verification Notes
 
-- **CAP-0067 Event Parsing & Allowlist Filtering**: Verified both native XLM SAC `"transfer"` events (`topics = ["transfer", from, to, "native"]`) and Classic wrapped `TUSD` SAC `"mint"` events (`topics = ["mint", to, "TUSD:G..."]`) carrying `{ amount, to_muxed_id: 1042 }`, while rejecting spoofed contract IDs with `UNTRUSTED_CONTRACT_ID`.
-- **CAP-0088 Millisecond Ledger Header Precision**: Verified against live Testnet ledger `6248414` (`closeTimeMs = 1797265723156`, `hasMillisecondPrecision = true`) decoded from `StellarValueExtSignedMs`.
+- **CAP-0067 Event Parsing & Allowlist Filtering**: Verified both native XLM SAC `"transfer"` events (`topics = ["transfer", from, to, "native"]`) and Classic wrapped `TUSD` SAC `"mint"` events (`topics = ["mint", to, "TUSD:G..."]`) carrying `{ amount, to_muxed_id: 1042 }`, while failing closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing txHash/eventId, and malformed XDR.
+- **CAP-0088 Millisecond Ledger Header Precision**: Verified against live Testnet ledger `6249118` (`closeTimeMs = 1797269243169`, `hasMillisecondPrecision = true`), with unit-tested support for both `stellarValueSignedMs` and `stellarValueEmptyTxSetMs`.
 
 ## Stage-1 Protocol Boundary
 

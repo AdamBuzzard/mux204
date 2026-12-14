@@ -1,6 +1,6 @@
 import { BASE_FEE, TransactionBuilder, rpc, xdr } from "@stellar/stellar-sdk";
-import { bytesToHex } from "./mldsa.js";
 import { prepareAndSignPqTransaction } from "./sim.js";
+import { bytesToHex } from "./utils.js";
 
 function decodeOperationInput(op) {
   if (typeof op === "string") {
@@ -55,13 +55,12 @@ export async function submitOperations(
       vaultContractId,
       signPayload,
       extraSigners,
+      feePayerKeypair,
       networkPassphrase,
       expirationLeadLedgers,
     });
     txToSubmit = prepared.tx;
-  }
-
-  if (feePayerKeypair) {
+  } else if (feePayerKeypair) {
     txToSubmit.sign(feePayerKeypair);
   }
 
@@ -77,6 +76,15 @@ export async function submitOperations(
       txHash,
       prepared,
       error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  if (sendRes.status === "TRY_AGAIN_LATER") {
+    return {
+      status: "retryable",
+      txHash,
+      prepared,
+      sendResult: sendRes,
     };
   }
 

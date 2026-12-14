@@ -1,0 +1,18 @@
+[package]
+name = "mux204"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Protocol 30 omnibus treasury: CAP-0084 W... sub-accounts and CAP-0087 FIPS 204 ML-DSA custody"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+mux204-verifier = { path = "../mux204-verifier" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }

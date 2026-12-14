@@ -7,3 +7,4 @@ dist/
 *.pem
 .stellar/
 .DS_Store
+test_snapshots/

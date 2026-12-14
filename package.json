@@ -1,0 +1,12 @@
+{
+  "name": "mux204-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "leak-check": "bash scripts/leak-check.sh"
+  }
+}

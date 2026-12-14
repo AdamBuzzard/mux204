@@ -12,7 +12,7 @@ import { escapeHtml, formatStroops, shortStr } from "../lib/format.js";
 export function renderPinnedProofHtml(snapshot) {
   const pqBadge =
     snapshot?.pqOnlyMode === true
-      ? `<span class="badge badge-crimson">LOCKED (PqOnlyMode = true)</span>`
+      ? `<span class="badge badge-crimson">LOCKED (PQ-Only)</span>`
       : snapshot?.pqOnlyMode === false
         ? `<span class="badge badge-amber">HYBRID MODE</span>`
         : `<span class="badge badge-neutral">Loading RPC…</span>`;
@@ -26,13 +26,20 @@ export function renderPinnedProofHtml(snapshot) {
       ? `${formatStroops(snapshot.subTusd1042)} TUSD`
       : "syncing…";
   const epochLabel =
-    snapshot && snapshot.signerEpoch !== undefined ? `Epoch ${snapshot.signerEpoch}` : "syncing…";
+    snapshot && snapshot.signerEpoch !== undefined
+      ? `Epoch ${snapshot.signerEpoch} • pq_only_mode = ${String(snapshot.pqOnlyMode)}`
+      : "syncing…";
   const solvencyOk = snapshot && snapshot.xlmDelta === 0n && snapshot.tusdDelta === 0n;
   const solvencyLabel = snapshot
     ? solvencyOk
-      ? "✓ 1:1 EXACT (delta = 0)"
-      : `XLM delta ${formatStroops(snapshot.xlmDelta)} / TUSD ${formatStroops(snapshot.tusdDelta)}`
+      ? "✓ 1:1 EXACT"
+      : `Delta XLM ${formatStroops(snapshot.xlmDelta)}`
     : "syncing…";
+  const solvencyMeta = snapshot
+    ? solvencyOk
+      ? "delta = 0 • sac - alloc"
+      : `TUSD delta: ${formatStroops(snapshot.tusdDelta)}`
+    : "sac.balance(self) - total_allocated";
 
   const rowsHtml = VERIFIED_SPIKE_ROWS.map((row) => {
     const badgeClass =
@@ -99,7 +106,7 @@ export function renderPinnedProofHtml(snapshot) {
       <div class="kpi-card">
         <span class="kpi-label">On-Chain Solvency Invariant</span>
         <div class="kpi-value">${escapeHtml(solvencyLabel)}</div>
-        <span class="mono-meta">sac.balance(self) - total_allocated</span>
+        <span class="mono-meta">${escapeHtml(solvencyMeta)}</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">PQ Operator Delta vs Ed25519</span>

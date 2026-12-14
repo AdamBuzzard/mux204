@@ -216,6 +216,7 @@ function renderHeroLaunchCard() {
   const badge = document.getElementById("session-badge");
   const summary = document.getElementById("session-summary");
   const btn = document.getElementById("btn-launch-session");
+  const jumpLink = document.getElementById("link-jump-step1");
   const progress = document.getElementById("launch-progress");
 
   if (!badge || !summary || !btn || !progress) return;
@@ -225,6 +226,7 @@ function renderHeroLaunchCard() {
     badge.textContent = "◆ DEPLOYING EPHEMERAL VAULT…";
     btn.disabled = true;
     btn.textContent = "Deploying Live Testnet Vault…";
+    if (jumpLink) jumpLink.hidden = true;
     progress.hidden = false;
     progress.innerHTML = `<span class="stage-pill stage-pill-active">${escapeHtml(
       appState.launchMessage || "Initializing…",
@@ -249,14 +251,18 @@ function renderHeroLaunchCard() {
       shortStr(s.vaultContractId, 10, 10),
     )}</a> • Keys held strictly in browser RAM • Fee-payer funded via Testnet Friendbot.`;
     btn.disabled = Boolean(appState.busyAction);
-    btn.textContent = "Relaunch New Ephemeral Vault";
+    btn.textContent = "Deploy New Ephemeral Vault";
+    if (jumpLink) jumpLink.hidden = false;
     progress.hidden = true;
+    progress.innerHTML = "";
   } else {
     badge.className = "badge badge-emerald";
     badge.textContent = "● READ-ONLY PROOF PINNED";
     btn.disabled = Boolean(appState.busyAction);
     btn.textContent = "Deploy Ephemeral Testnet Vault";
+    if (jumpLink) jumpLink.hidden = true;
     progress.hidden = true;
+    progress.innerHTML = "";
   }
 }
 
@@ -904,7 +910,7 @@ async function handleLaunchSession() {
     appState.inspectorMuxIdInput = "1042";
 
     addReceipt({
-      title: "Launched Isolated Ephemeral Mux204 Treasury",
+      title: "Deployed Isolated Ephemeral Mux204 Treasury",
       statusLabel: "✓ DEPLOYED",
       tone: "emerald",
       txHash: session.deployTxHash,
@@ -915,6 +921,14 @@ async function handleLaunchSession() {
       )} initialized with Hybrid AND custody + 81x Cold Recovery hash + OperatorEd25519 & OperatorMlDsa44.`,
     });
   });
+
+  if (appState.session && !appState.busyAction) {
+    const target = document.getElementById("terminal-tablist");
+    if (target) {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    }
+  }
 }
 
 async function handleStep1Deposit() {

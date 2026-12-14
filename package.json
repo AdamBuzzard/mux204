@@ -8,9 +8,7 @@
   ],
   "scripts": {
     "spike:testnet": "node scripts/testnet-spike.mjs",
-    "test:sdk": "node --test packages/sdk/test/*.test.mjs",
-    "check:opsec": "bash scripts/leak-check.sh",
-    "leak-check": "bash scripts/leak-check.sh"
+    "test:sdk": "node --test packages/sdk/test/*.test.mjs"
   },
   "devDependencies": {
     "@stellar/stellar-sdk": "^17.4.0"

@@ -89,6 +89,11 @@ pre,
   font-size: 0.875rem;
 }
 
+code,
+.num {
+  overflow-wrap: anywhere;
+}
+
 .mono-meta,
 .num {
   font-family: var(--font-mono);
@@ -329,6 +334,9 @@ h3 {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   padding: 0.25rem 0.6rem;
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
@@ -374,11 +382,13 @@ h3 {
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
+  max-width: 100%;
   min-height: 44px;
   padding: 0.55rem 1rem;
   font-family: var(--font-sans);
   font-size: 0.875rem;
   font-weight: 700;
+  text-align: center;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   cursor: pointer;
@@ -424,6 +434,8 @@ h3 {
 .field-group {
   display: grid;
   gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
   flex: 1 1 220px;
 }
 
@@ -449,7 +461,7 @@ h3 {
 /* KPI Grid */
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
   gap: 0.75rem;
 }
 
@@ -669,6 +681,10 @@ table.telemetry-table {
 }
 
 .step-num {
+  display: inline-block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   font-weight: 700;
@@ -717,6 +733,10 @@ table.telemetry-table {
 }
 
 .w-seg {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
   padding: 0.2rem 0.45rem;
   border-radius: 4px;
   border: 1px solid transparent;
@@ -749,7 +769,7 @@ table.telemetry-table {
 
 .w-anatomy-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
   gap: 0.5rem;
 }
 
@@ -882,6 +902,8 @@ table.telemetry-table {
 }
 
 .stage-pill {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.8125rem;
   padding: 0.3rem 0.6rem;
@@ -937,6 +959,8 @@ table.telemetry-table {
   cursor: pointer;
   font-weight: 700;
   font-size: 0.875rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -979,12 +1003,59 @@ table.telemetry-table {
 }
 
 .callout {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   border: 1px solid var(--border-strong);
   border-inline-start: 4px solid var(--amber-border);
   background: var(--amber-bg);
   padding: 0.8rem 0.95rem;
   border-radius: var(--radius-sm);
   font-size: 0.875rem;
+}
+
+/* Grid/Flex minimum-width containment for narrow mobile viewports */
+.main-shell > *,
+.hero-panel > *,
+.launch-card,
+.panel,
+.panel > *,
+.workspace-tabs,
+.tabpanel,
+.panel-inner,
+.panel-inner > *,
+.rail-grid,
+.rail-grid > *,
+.step-card,
+.step-card > *,
+.step-card-header > *,
+.w-ribbon-wrap,
+.w-ribbon-wrap > *,
+.w-anatomy-cell,
+.solvency-box,
+.solvency-box > *,
+.compression-bars,
+.compression-bars > *,
+.diff-box > *,
+.diff-pane,
+.diff-pane > *,
+.receipt-log > *,
+.sig-details,
+.callout,
+.field-group {
+  min-width: 0;
+}
+
+@media (width < 520px) {
+  .container {
+    width: min(1240px, 100% - 1rem);
+  }
+
+  .hero-panel,
+  .panel,
+  .panel-inner,
+  .step-card {
+    padding: 0.85rem;
+  }
 }
 
 .site-footer {

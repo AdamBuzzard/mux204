@@ -59,12 +59,11 @@
             Protocol 30 ("Bell") • CAP-0084 <code>W...</code> • CAP-0067 Reconciliation • CAP-0087
             FIPS 204 <code>ML-DSA</code> • CAP-0088 ms Ledger Clocks
           </p>
-          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Live Stellar Testnet</h1>
+          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Stellar Testnet</h1>
           <p class="lead">
-            Receive into unlimited zero-rent <code>W...</code> virtual sub-accounts inside one
-            <code>39,753 B</code> Soroban vault, execute mandatory <code>Hybrid AND</code> or pure
-            <code>ML-DSA-44/65/87</code> payouts via two-pass enforcing simulation, and lock down
-            classical Ed25519 keys in one transaction.
+            Route deposits across unlimited zero-rent <code>W...</code> sub-accounts in one Soroban
+            vault, execute Hybrid (<code>Ed25519 + ML-DSA-65</code>) or pure <code>ML-DSA</code>
+            payouts, and lock down classical Ed25519 keys in one transaction.
           </p>
         </div>
 
@@ -74,12 +73,13 @@
             <span class="mono-meta" id="live-ledger-clock">Ledger closeMs: syncing…</span>
           </div>
           <p class="launch-note" id="session-summary">
-            Live read-only telemetry connected. Launch an isolated WebCrypto CSPRNG session to sign
-            real <code>ML-DSA-44/65/87</code> transactions directly in your browser RAM.
+            Read-only Testnet telemetry connected. Start an ephemeral WebCrypto CSPRNG session to
+            sign live Testnet <code>ML-DSA-44/65/87</code> transactions in browser RAM — no wallet
+            extension required.
           </p>
           <div class="launch-actions">
             <button id="btn-launch-session" type="button" class="btn btn-primary">
-              Launch Ephemeral Testnet Treasury
+              Deploy Ephemeral Testnet Vault
             </button>
           </div>
           <div id="launch-progress" class="stage-strip" hidden></div>
@@ -104,7 +104,7 @@
             tabindex="0"
             focusgroupstart
           >
-            Live Q-Day Judge Rail (3 Steps)
+            Q-Day Walkthrough (3 Steps)
           </button>
           <button
             type="button"
@@ -113,7 +113,7 @@
             aria-selected="false"
             tabindex="-1"
           >
-            Recovery, Timelock, Clawback &amp; W... Inspector
+            Policy, Recovery &amp; W... Inspector
           </button>
         </div>
 
@@ -152,8 +152,8 @@
         </div>
         <div id="tx-receipt-log" class="receipt-log" aria-live="polite">
           <p class="muted-text">
-            No live ephemeral transactions yet. Click <strong>Launch Ephemeral Testnet Treasury</strong>
-            above or inspect the pinned live proof transactions in the telemetry table.
+            No ephemeral transactions yet. Click <strong>Deploy Ephemeral Testnet Vault</strong>
+            above or inspect the pinned proof transactions in the telemetry table.
           </p>
         </div>
       </section>
@@ -163,10 +163,9 @@
       <div class="container footer-inner">
         <p class="footer-note">
           <code>mux204</code> — Clean-room MIT / Apache-2.0 • Build target:
-          <code>soroban-sdk 30.0.0</code> (<code>wasm32v1-none</code>) • Prototype software
-          without third-party audit • Stage-1 Protocol Boundary: outer Stellar fee-payer envelopes
-          remain Ed25519 while treasury principal is gated inside <code>__check_auth</code> by FIPS
-          204 <code>ML-DSA</code>.
+          <code>soroban-sdk 30.0.0</code> (<code>wasm32v1-none</code>) • Unaudited prototype •
+          Protocol 30 Boundary: outer Stellar fee-payer envelopes remain Ed25519 while treasury
+          principal is gated inside <code>__check_auth</code> by FIPS 204 <code>ML-DSA</code>.
         </p>
       </div>
     </footer>

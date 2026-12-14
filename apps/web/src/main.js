@@ -255,7 +255,7 @@ function renderHeroLaunchCard() {
     badge.className = "badge badge-emerald";
     badge.textContent = "● READ-ONLY PROOF PINNED";
     btn.disabled = Boolean(appState.busyAction);
-    btn.textContent = "Launch Ephemeral Testnet Treasury";
+    btn.textContent = "Deploy Ephemeral Testnet Vault";
     progress.hidden = true;
   }
 }
@@ -745,7 +745,7 @@ function renderReceiptLog() {
   const el = document.getElementById("tx-receipt-log");
   if (!el) return;
   if (appState.receipts.length === 0) {
-    el.innerHTML = `<p class="muted-text">No live ephemeral transactions yet. Click <strong>Launch Ephemeral Testnet Treasury</strong> above or inspect the pinned live proof transactions in the telemetry table.</p>`;
+    el.innerHTML = `<p class="muted-text">No ephemeral transactions yet. Click <strong>Deploy Ephemeral Testnet Vault</strong> above or inspect the pinned proof transactions in the telemetry table.</p>`;
     return;
   }
 
@@ -1041,7 +1041,7 @@ async function handleAttackDirectSac() {
         err,
       );
       addReceipt({
-        title: "Attack 2: [CRIT-02] Direct External SAC Transfer Bypass",
+        title: "Attack 2: Direct External SAC Transfer Bypass",
         statusLabel: `✕ BLOCKED (#${err?.contractErrorCode ?? "?"})`,
         tone: "crimson",
         summary: `Even with a valid Sovereign signature, direct external SAC.transfer bypassed sub-account ledger -> Error(Contract, #${

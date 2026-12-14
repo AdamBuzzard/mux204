@@ -22,7 +22,7 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 - Max transaction envelope size: `132,096` bytes
 - Max contract binary size: `131,072` bytes
 
-**Isolated host crypto vs. full end-to-end transaction cost:** Isolated Protocol 30 host verification (`ml_dsa_65_verify`) executes in ~`2.54M` CPU (`~2.72M` with host `Val` deserialization, vs. `3.00M` for `secp256r1` passkey). All table values below report **full end-to-end Pass-2 enforcing transaction CPU**, **post-sign broadcast envelope bytes**, and **actual stroops charged on live Testnet** (including WASM load, `__check_auth` validation, persistent storage reads/writes, and SAC `transfer`).
+**Isolated host crypto vs. full end-to-end transaction cost:** Per Protocol 30's CAP-0087 host cost model, isolated verification (`ml_dsa_65_verify`) executes in ~`2.54M` CPU (`~2.72M` with host `Val` deserialization, vs. `3.00M` for `secp256r1` passkeys). All table values below report **full end-to-end Pass-2 enforcing transaction CPU**, **post-sign broadcast envelope bytes**, and **actual stroops charged on live Testnet** (including WASM load, `__check_auth` validation, persistent storage reads/writes, and SAC `transfer`).
 
 ## Live Proof Matrix (Hardened Build)
 
@@ -32,7 +32,7 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 | 1b | Classic `TUSD` issuer `transfer` -> `W...` (CAP-0067 `mint`) | Confirmed | — | — | — | `202bf9a6f3fc495489f0c21c45d5db54ea3bb881e8f7c21c2a8bbe057601d1ac` |
 | 1c | CAP-0067 Fake-SAC filter + CAP-0088 `closeTimeMs` + `attribute_unallocated` (XLM & TUSD) | Confirmed | — | — | — | XLM `001b3dc988884e73a602188e6c443aaeb86281dbd2c730ab458c738c7a7e38e4` / TUSD `6a1613217ce9e5e683cac0e8e547819a64ebe48fcb7b4d3bf36ac71a25799e29` |
 | 2 | Hybrid `AND` (`Ed25519` + `ML-DSA-65`) `withdraw_from_sub` via `submitOperations` | Confirmed | `6,117,853` (`1.53%`) | `4,980` (`3.77%`) | `23,130` (`0.0023130`) | `fff627c0d69fb532b5f38eab484236951539cf3ee63867ad2b4dff4927fbf4a6` |
-| 3 | `[CRIT-02]` Direct external `XLM_SAC.transfer(vault, recipient)` with valid Hybrid key | Rejected (`enforce`) | — | — | — | `Error(Contract, #4)` (`DirectExternalCallForbidden`) |
+| 3 | Direct external `XLM_SAC.transfer(vault, recipient)` bypass with valid Hybrid key | Rejected (`enforce`) | — | — | — | `Error(Contract, #4)` (`DirectExternalCallForbidden`) |
 | 4a | **Classical `OperatorEd25519` Baseline** `withdraw_from_sub` (first persistent `OperatorSpend` write) | Confirmed | `3,476,270` (`0.87%`) | `1,976` (`1.50%`) | `888,487` (`0.0888487`) | `a266f663e995e91072e1f1708a34188358b3ec27c92c0f57100527c8657730e4` |
 | 4b | 1-tx Q-Day Lockdown (`activate_pq_only_mode`) via Hybrid `AND` | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | `49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7` |
 | 5 | Post-lockdown classical `OperatorEd25519` `withdraw_from_sub` | Rejected (`enforce`) | — | — | — | `Error(Contract, #8)` (`PqOnlyModeActive`) |
@@ -48,7 +48,7 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 1. **`OperatorEd25519` vs. `OperatorMlDsa44` (Proof 4a vs. Proof 6a, identical first-write XLM path):**
    - CPU delta: `+991,938` instructions (`3.48M -> 4.47M`, `+0.25%` of the 400M cap).
    - Size delta: `+2,356` bytes (`1,976 B -> 4,332 B`).
-   - Fee delta: **`+5,434` stroops (`+0.0005434 XLM`)**. Post-quantum operator signing adds essentially zero dollar cost over classical Ed25519.
+   - Fee delta: **`+5,434` stroops (`+0.0005434 XLM`)**. Post-quantum operator signing adds only `+5,434` stroops (`+0.0005434 XLM`) in bandwidth and compute overhead over classical Ed25519.
 2. **`SovereignMlDsa(65)` vs. `Hybrid(Ed25519 + ML-DSA-65)` (Proof 6d vs. Proof 2):**
    - Fee delta: `+804` stroops (`0.0022326 -> 0.0023130 XLM`).
 3. **`81×` Cold Key Rent Compression (`ColdRecoveryPkHash`):**
@@ -61,8 +61,8 @@ Note on fee variance: Proofs `2` (`0.0023130 XLM`), `4b` (`0.0016218 XLM`), and 
 - **CAP-0067 Event Parsing & Allowlist Filtering**: Verified both native XLM SAC `"transfer"` events (`topics = ["transfer", from, to, "native"]`) and Classic wrapped `TUSD` SAC `"mint"` events (`topics = ["mint", to, "TUSD:G..."]`) carrying `{ amount, to_muxed_id: 1042 }`, while failing closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing txHash/eventId, and malformed XDR.
 - **CAP-0088 Millisecond Ledger Header Precision**: Verified against live Testnet ledger `6249118` (`closeTimeMs = 1797269243169`, `hasMillisecondPrecision = true`), with unit-tested support for both `stellarValueSignedMs` and `stellarValueEmptyTxSetMs`.
 
-## Stage-1 Protocol Boundary
+## Protocol 30 Boundary (Outer Fee-Payers vs. Contract Authorization)
 
-`mux204` secures smart-contract treasury authorization inside `__check_auth` using NIST FIPS 204 `ML-DSA` host verification. Stellar outer transaction envelopes and fee-payer gas accounts remain classical Ed25519 at the Layer-1 protocol boundary. A compromised fee-payer can exhaust only its own XLM gas float; it cannot satisfy `__check_auth` or move treasury principal without the required `mux204` sovereign or bounded operator signatures.
+`mux204` secures smart-contract treasury authorization inside `__check_auth` using NIST FIPS 204 `ML-DSA` host verification. Stellar outer transaction envelopes and fee-payer gas accounts remain classical Ed25519 at the Layer-1 protocol boundary. A compromised fee-payer can exhaust only its own XLM gas float or temporarily delay relaying (defeated by switching to any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`); it cannot satisfy `__check_auth` or move treasury principal without the required `mux204` sovereign or bounded operator signatures.
 
 This prototype targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has not undergone a third-party external security audit.

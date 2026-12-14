@@ -46,7 +46,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "3",
-    action: "[CRIT-02] Direct external SAC.transfer(vault, recipient) bypass attempt",
+    action: "Direct external SAC.transfer(vault, recipient) bypass attempt",
     outcome: "Blocked (enforce)",
     outcomeTone: "crimson",
     cpu: "—",

@@ -454,12 +454,18 @@ h3 {
 }
 
 .kpi-card {
+  min-width: 0;
   background: var(--surface-alt);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.75rem 0.9rem;
   display: grid;
   gap: 0.25rem;
+}
+
+.kpi-card .num {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .kpi-label {
@@ -898,6 +904,7 @@ table.telemetry-table {
 }
 
 .receipt-item {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 0.8rem 0.9rem;
@@ -926,6 +933,42 @@ table.telemetry-table {
   min-height: 44px;
   display: flex;
   align-items: center;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.sig-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.sig-details summary::before {
+  content: "▸";
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  color: var(--emerald);
+  flex: none;
+}
+
+.sig-details[open] summary::before {
+  content: "▾";
+}
+
+.sig-details .kpi-grid {
+  margin-top: 0.6rem;
+}
+
+.sig-details .diff-pre {
+  max-height: 200px;
+  overflow: auto;
+  margin-top: 0.6rem;
+  padding: 0.65rem;
+  background: var(--surface-code);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .callout {

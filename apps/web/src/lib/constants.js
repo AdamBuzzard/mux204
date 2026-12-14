@@ -1,4 +1,10 @@
-export const TESTNET_RPC_URLS = ["https://soroban-testnet.stellar.org"];
+const ENV_RPC_URLS = (import.meta.env?.VITE_STELLAR_RPC_URLS ?? "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+export const TESTNET_RPC_URLS =
+  ENV_RPC_URLS.length > 0 ? ENV_RPC_URLS : ["https://soroban-testnet.stellar.org"];
 export const FRIENDBOT_URL = "https://friendbot.stellar.org";
 
 export const PINNED_VAULT_ID = "CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS";

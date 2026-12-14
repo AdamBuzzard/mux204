@@ -27,6 +27,7 @@ import {
   runStep1DepositAndReconcile,
   runTimelockedUpgradeTest,
   runTriggerQDayLockdown,
+  zeroizeSessionKeys,
 } from "./lib/stellar-client.js";
 
 const server = createTestnetServer();
@@ -48,6 +49,7 @@ const appState = {
   inspectorMuxIdInput: "1042",
   receipts: [],
   stageTrace: [],
+  pinnedRefreshInFlight: false,
 };
 
 // ── Color-Scheme Toggle (follows Modern Web Guidance dark-mode-toggle) ──
@@ -170,6 +172,9 @@ function addReceipt(entry) {
     timestamp: new Date().toLocaleTimeString("en-US", { hour12: false }),
     ...entry,
   });
+  if (appState.receipts.length > 25) {
+    appState.receipts.length = 25;
+  }
   renderReceiptLog();
 }
 
@@ -872,6 +877,8 @@ async function runWithBusy(actionName, fn) {
 }
 
 async function loadPinnedSnapshot() {
+  if (appState.pinnedRefreshInFlight) return;
+  appState.pinnedRefreshInFlight = true;
   try {
     appState.pinnedSnapshot = await readVaultMetricsSnapshot(server);
     renderPinnedSection();
@@ -882,11 +889,14 @@ async function loadPinnedSnapshot() {
       tone: "crimson",
       summary: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    appState.pinnedRefreshInFlight = false;
   }
 }
 
 async function handleLaunchSession() {
   await runWithBusy("launch", async () => {
+    zeroizeSessionKeys(appState.session);
     appState.step1Status = null;
     appState.spoofResult = null;
     appState.diffResult = null;
@@ -1082,7 +1092,7 @@ async function handleStep3SovereignPq65() {
       txHash: res.txHash,
       ledger: res.ledger,
       closeTimeMs: res.closeTimeMs,
-      summary: `Signed 3,309 B sig in ${res.signMs} ms • Full-tx CPU: ${formatInt(
+      summary: `Signed 3,309 B sig in ${res.sigCapture?.signMs ?? res.signMs} ms • Full-tx CPU: ${formatInt(
         res.cpuInstructions,
       )} (${formatPct(res.cpuInstructions, MAX_TX_CPU)}) • Bytes: ${formatInt(
         res.txBytes,
@@ -1109,7 +1119,7 @@ async function handleStep3OperatorPq44(asset, amountStroops) {
       txHash: res.txHash,
       ledger: res.ledger,
       closeTimeMs: res.closeTimeMs,
-      summary: `Signed 2,420 B ML-DSA-44 sig in ${res.signMs} ms • CPU: ${formatInt(
+      summary: `Signed 2,420 B ML-DSA-44 sig in ${res.sigCapture?.signMs ?? res.signMs} ms • CPU: ${formatInt(
         res.cpuInstructions,
       )} (${formatPct(res.cpuInstructions, MAX_TX_CPU)}) • Bytes: ${formatInt(
         res.txBytes,
@@ -1255,6 +1265,7 @@ async function handleClawbackReconcile() {
 
 initThemeToggle();
 initTabs();
+window.addEventListener("pagehide", () => zeroizeSessionKeys(appState.session));
 document.getElementById("btn-launch-session")?.addEventListener("click", handleLaunchSession);
 renderPinnedSection();
 renderAll();

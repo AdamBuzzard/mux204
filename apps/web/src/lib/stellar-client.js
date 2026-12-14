@@ -61,20 +61,70 @@ const scBool = (b) => xdr.ScVal.scvBool(Boolean(b));
 const scAddr = (s) => Address.fromString(s).toScVal();
 
 export function createTestnetServer() {
-  return createFailoverRpcServer(TESTNET_RPC_URLS);
+  return createFailoverRpcServer(TESTNET_RPC_URLS, { timeout: 20_000 });
 }
 
 async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getHighWaterSeqMap(session) {
+  if (!session._highWaterSeq) {
+    session._highWaterSeq = new Map();
+  }
+  return session._highWaterSeq;
+}
+
+async function loadSyncedAccount(server, publicKey, seqMap) {
+  const rpcAccount = await server.getAccount(publicKey);
+  const rpcSeq = BigInt(rpcAccount.sequenceNumber());
+  const tracked = seqMap?.get(publicKey) ?? 0n;
+  const effectiveSeq = rpcSeq > tracked ? rpcSeq : tracked;
+  return new Account(publicKey, effectiveSeq.toString());
+}
+
+function markConfirmedSequence(tx, seqMap) {
+  if (!seqMap) return;
+  try {
+    const src = tx.source;
+    const txSeq = BigInt(tx.sequence);
+    const prev = seqMap.get(src) ?? 0n;
+    if (txSeq > prev) {
+      seqMap.set(src, txSeq);
+    }
+  } catch {
+    // Ignore non-standard sources.
+  }
+}
+
+function isBadSeqError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return /tx_bad_seq|txBadSeq/i.test(msg);
+}
+
 async function fundAccountWithRetry(publicKey, onAttempt) {
   for (let attempt = 1; attempt <= 5; attempt++) {
     onAttempt?.(attempt);
-    const res = await fetch(`${FRIENDBOT_URL}/?addr=${encodeURIComponent(publicKey)}`);
-    if (res.ok) return;
-    if (attempt === 5) {
-      throw new Error(`Friendbot funding failed for ${publicKey} (HTTP ${res.status})`);
+    try {
+      const res = await fetch(`${FRIENDBOT_URL}/?addr=${encodeURIComponent(publicKey)}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) return;
+      if (res.status === 400) {
+        const text = await res.text().catch(() => "");
+        if (/createAccountAlreadyExist|already exist/i.test(text)) {
+          return;
+        }
+      }
+      if (attempt === 5) {
+        throw new Error(`Friendbot funding failed for ${publicKey} (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      if (attempt === 5) {
+        throw err instanceof Error
+          ? err
+          : new Error(`Friendbot funding failed for ${publicKey}: ${String(err)}`);
+      }
     }
     await sleep(1200 * attempt);
   }
@@ -99,26 +149,19 @@ export async function queryReadOnly(server, contractId, method, args = []) {
 }
 
 export async function fetchCloseTimeMsForLedger(server, ledgerSeq) {
-  try {
-    const res = await server.getLedgers({
-      startLedger: Number(ledgerSeq),
-      pagination: { limit: 1 },
-    });
-    const entry = res?.ledgers?.[0];
-    if (entry?.headerXdr) {
-      return extractCloseTimeMs(entry.headerXdr);
-    }
-  } catch {
-    // Fall through to prior closed ledger lookup if head ledger header is still settling.
-  }
-  if (Number(ledgerSeq) > 2) {
-    const fallback = await server.getLedgers({
-      startLedger: Number(ledgerSeq) - 1,
-      pagination: { limit: 1 },
-    });
-    const entry = fallback?.ledgers?.[0];
-    if (entry?.headerXdr) {
-      return extractCloseTimeMs(entry.headerXdr);
+  for (const seq of [Number(ledgerSeq), Number(ledgerSeq) - 1]) {
+    if (!Number.isFinite(seq) || seq < 2) continue;
+    try {
+      const res = await server.getLedgers({
+        startLedger: seq,
+        pagination: { limit: 1 },
+      });
+      const entry = res?.ledgers?.[0];
+      if (entry?.headerXdr) {
+        return extractCloseTimeMs(entry.headerXdr);
+      }
+    } catch {
+      // Never fail a confirmed transaction receipt because of a ledger header poll hiccup.
     }
   }
   return null;
@@ -154,7 +197,17 @@ export async function readVaultMetricsSnapshot(
     server.getLatestLedger(),
   ]);
 
-  const cap88 = await fetchCloseTimeMsForLedger(server, latestLedger.sequence);
+  let cap88 = null;
+  if (latestLedger?.headerXdr) {
+    try {
+      cap88 = extractCloseTimeMs(latestLedger.headerXdr);
+    } catch {
+      cap88 = null;
+    }
+  }
+  if (!cap88) {
+    cap88 = await fetchCloseTimeMsForLedger(server, latestLedger.sequence);
+  }
 
   const allocXlmBi = BigInt(allocXlm ?? 0);
   const allocTusdBi = BigInt(allocTusd ?? 0);
@@ -182,24 +235,45 @@ export async function readVaultMetricsSnapshot(
   };
 }
 
-async function sendAndConfirm(server, tx, signers = []) {
+async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
   for (const kp of signers) {
     tx.sign(kp);
   }
   const txHash = bytesToHex(tx.hash());
   const txBytes = tx.toEnvelope().toXdr().length;
-  const sent = await server.sendTransaction(tx);
-  if (sent.status === "ERROR") {
-    throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
-  }
-  if (sent.status === "TRY_AGAIN_LATER") {
-    await sleep(1500);
+
+  for (let sendAttempt = 1; sendAttempt <= 4; sendAttempt++) {
+    const sent = await server.sendTransaction(tx);
+    if (sent.status === "PENDING") {
+      break;
+    }
+    if (sent.status === "DUPLICATE" && sendAttempt > 1) {
+      break;
+    }
+    if (sent.status === "TRY_AGAIN_LATER") {
+      if (sendAttempt === 4) {
+        throw new Error(`sendTransaction stayed TRY_AGAIN_LATER after 4 attempts (${txHash})`);
+      }
+      await sleep(1500 * sendAttempt);
+      continue;
+    }
+    if (sent.status === "ERROR") {
+      throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
+    }
+    throw new Error(`Unexpected sendTransaction status ${sent.status} (${txHash})`);
   }
 
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const polled = await server.getTransaction(txHash);
+    let polled;
+    try {
+      polled = await server.getTransaction(txHash);
+    } catch {
+      await sleep(1200);
+      continue;
+    }
     if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      markConfirmedSequence(tx, seqMap);
       const cap88 = await fetchCloseTimeMsForLedger(server, polled.ledger);
       return {
         txHash,
@@ -218,17 +292,79 @@ async function sendAndConfirm(server, tx, signers = []) {
   throw new Error(`Timed out confirming transaction ${txHash}`);
 }
 
-async function submitStandardOp(server, sourceKp, op, signers = [sourceKp], { prepare = true } = {}) {
-  const account = await server.getAccount(sourceKp.publicKey());
+async function restoreFootprintWithAccount(server, sourceKp, restorePreamble, seqMap) {
+  const account = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
+  const resourceFee = Number(restorePreamble?.minResourceFee ?? 100_000);
   const built = new TransactionBuilder(account, {
-    fee: String(Number(BASE_FEE) * 150),
+    fee: String(Number(BASE_FEE) * 150 + resourceFee),
     networkPassphrase: NETWORK,
   })
-    .addOperation(op)
+    .addOperation(Operation.restoreFootprint({}))
+    .setSorobanData(restorePreamble.transactionData.build())
     .setTimeout(60)
     .build();
-  const tx = prepare ? await server.prepareTransaction(built) : built;
-  return sendAndConfirm(server, tx, signers);
+  await sendAndConfirm(server, built, [sourceKp], seqMap);
+}
+
+async function submitStandardOp(
+  server,
+  sourceKp,
+  op,
+  signers = [sourceKp],
+  { prepare = true, seqMap = null } = {},
+) {
+  for (let seqAttempt = 1; seqAttempt <= 2; seqAttempt++) {
+    const account = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
+    const built = new TransactionBuilder(account, {
+      fee: String(Number(BASE_FEE) * 150),
+      networkPassphrase: NETWORK,
+    })
+      .addOperation(op)
+      .setTimeout(60)
+      .build();
+
+    let tx = built;
+    if (prepare) {
+      const sim = await server.simulateTransaction(built);
+      if (rpc.Api.isSimulationError(sim)) {
+        throw new Error(`Simulation failed: ${sim.error}`);
+      }
+      if (rpc.Api.isSimulationRestore(sim)) {
+        await restoreFootprintWithAccount(server, sourceKp, sim.restorePreamble, seqMap);
+        const refreshedAccount = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
+        const rebuilt = new TransactionBuilder(refreshedAccount, {
+          fee: String(Number(BASE_FEE) * 150),
+          networkPassphrase: NETWORK,
+        })
+          .addOperation(op)
+          .setTimeout(60)
+          .build();
+        const simAfter = await server.simulateTransaction(rebuilt);
+        if (rpc.Api.isSimulationError(simAfter)) {
+          throw new Error(`Simulation failed after restore: ${simAfter.error}`);
+        }
+        tx = rpc.assembleTransaction(rebuilt, simAfter).build();
+      } else {
+        tx = rpc.assembleTransaction(built, sim).build();
+      }
+    }
+
+    try {
+      return await sendAndConfirm(server, tx, signers, seqMap);
+    } catch (err) {
+      if (seqAttempt === 1 && isBadSeqError(err)) {
+        if (seqMap) {
+          const bumped = BigInt(account.sequenceNumber());
+          const prev = seqMap.get(sourceKp.publicKey()) ?? 0n;
+          if (bumped > prev) seqMap.set(sourceKp.publicKey(), bumped);
+        }
+        await sleep(1000);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("submitStandardOp exhausted sequence retries");
 }
 
 function makeCapturableVaultSigner({ mode, edSovKp, pqKp, pqHash, opId, pqScheme = PQ_SCHEME.MlDsa65 }) {
@@ -340,38 +476,80 @@ function activeSovereignConfig(session, overrideMode = null) {
 
 async function invokeVaultTx(session, { contractId = session.vaultContractId, method, args, signer, onStage }) {
   const target = new Contract(contractId);
-  const sourceAccount = await session.server.getAccount(session.keys.deployerKp.publicKey());
-  const tx = new TransactionBuilder(sourceAccount, {
-    fee: String(Number(BASE_FEE) * 150),
-    networkPassphrase: NETWORK,
-  })
-    .addOperation(target.call(method, ...args))
-    .setTimeout(60)
-    .build();
+  const seqMap = getHighWaterSeqMap(session);
 
-  const prepared = await prepareAndSignPqTransaction({
-    server: session.server,
-    tx,
-    vaultContractId: session.vaultContractId,
-    signPayload: signer.signPayload,
-    feePayerKeypair: session.keys.deployerKp,
-    networkPassphrase: NETWORK,
-    onStage,
-  });
+  for (let seqAttempt = 1; seqAttempt <= 2; seqAttempt++) {
+    const sourceAccount = await loadSyncedAccount(
+      session.server,
+      session.keys.deployerKp.publicKey(),
+      seqMap,
+    );
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: String(Number(BASE_FEE) * 150),
+      networkPassphrase: NETWORK,
+    })
+      .addOperation(target.call(method, ...args))
+      .setTimeout(60)
+      .build();
 
-  onStage?.("broadcast_start", { txHash: prepared.txHash });
-  const confirmed = await sendAndConfirm(session.server, prepared.tx);
-  onStage?.("finalized", { txHash: confirmed.txHash, ledger: confirmed.ledger });
+    let prepared;
+    try {
+      prepared = await prepareAndSignPqTransaction({
+        server: session.server,
+        tx,
+        vaultContractId: session.vaultContractId,
+        signPayload: signer.signPayload,
+        feePayerKeypair: session.keys.deployerKp,
+        networkPassphrase: NETWORK,
+        onStage,
+      });
+    } catch (err) {
+      if (err?.name === "RestoreRequiredError" && err.restorePreamble && seqAttempt === 1) {
+        await restoreFootprintWithAccount(
+          session.server,
+          session.keys.deployerKp,
+          err.restorePreamble,
+          seqMap,
+        );
+        continue;
+      }
+      throw err;
+    }
 
-  return {
-    ...confirmed,
-    cpuInstructions: prepared.cpuInstructions,
-    txBytes: prepared.txBytes,
-    minResourceFee: prepared.minResourceFee,
-    totalFeeStroops: prepared.totalFeeStroops,
-    signMs: prepared.signMs,
-    sigCapture: signer.getCapturedSig(),
-  };
+    onStage?.("broadcast_start", { txHash: prepared.txHash });
+    try {
+      const confirmed = await sendAndConfirm(session.server, prepared.tx, [], seqMap);
+      onStage?.("finalized", { txHash: confirmed.txHash, ledger: confirmed.ledger });
+      return {
+        ...confirmed,
+        cpuInstructions: prepared.cpuInstructions,
+        txBytes: prepared.txBytes,
+        minResourceFee: prepared.minResourceFee,
+        totalFeeStroops: prepared.totalFeeStroops,
+        signMs: prepared.signMs,
+        sigCapture: signer.getCapturedSig(),
+      };
+    } catch (err) {
+      if (seqAttempt === 1 && isBadSeqError(err)) {
+        const bumped = BigInt(sourceAccount.sequenceNumber());
+        const prev = seqMap.get(session.keys.deployerKp.publicKey()) ?? 0n;
+        if (bumped > prev) seqMap.set(session.keys.deployerKp.publicKey(), bumped);
+        await sleep(1000);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("invokeVaultTx exhausted retries");
+}
+
+export function zeroizeSessionKeys(session) {
+  if (!session?.keys) return;
+  for (const field of ["pq65", "pq44", "cold87", "pq65New"]) {
+    if (session.keys[field]?.secretKey instanceof Uint8Array) {
+      session.keys[field].secretKey.fill(0);
+    }
+  }
 }
 
 export async function refreshSessionState(session) {
@@ -381,14 +559,13 @@ export async function refreshSessionState(session) {
     tusdSacId: session.tusdSacId,
     muxId: session.defaultMuxId,
   });
-  session.state = {
-    ...snap,
-  };
+  session.state = { ...snap };
   return session.state;
 }
 
 export async function launchEphemeralTreasury({ server, onProgress } = {}) {
   const rpcServer = server ?? createTestnetServer();
+  const seqMap = new Map();
 
   onProgress?.("Generating RAM-only Ed25519 + NIST FIPS 204 ML-DSA-44/65/87 keys…");
   const deployerKp = Keypair.random();
@@ -405,22 +582,20 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
   const pq65NewHash = await sha256Bytes(pq65New.publicKey);
 
   onProgress?.("Fetching pinned mux204.wasm & funding 2 ephemeral Testnet accounts via Friendbot…");
-  const wasmFetchPromise = fetch("./mux204.wasm").then(async (res) => {
-    if (!res.ok) throw new Error(`Failed to fetch mux204.wasm (HTTP ${res.status})`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    const hash = await sha256Bytes(bytes);
-    const hex = bytesToHex(hash);
-    if (hex !== PINNED_WASM_SHA256) {
-      throw new Error(`mux204.wasm SHA-256 mismatch: expected ${PINNED_WASM_SHA256}, got ${hex}`);
-    }
-    return { bytes, hash };
-  });
-
-  await Promise.all([
+  const [{ bytes: wasmBytes, hash: wasmHash }] = await Promise.all([
+    fetch("./mux204.wasm", { signal: AbortSignal.timeout(15_000) }).then(async (res) => {
+      if (!res.ok) throw new Error(`Failed to fetch mux204.wasm (HTTP ${res.status})`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const hash = await sha256Bytes(bytes);
+      const hex = bytesToHex(hash);
+      if (hex !== PINNED_WASM_SHA256) {
+        throw new Error(`mux204.wasm SHA-256 mismatch: expected ${PINNED_WASM_SHA256}, got ${hex}`);
+      }
+      return { bytes, hash };
+    }),
     fundAccountWithRetry(deployerKp.publicKey()),
     fundAccountWithRetry(recipientKp.publicKey()),
   ]);
-  const { bytes: wasmBytes, hash: wasmHash } = await wasmFetchPromise;
 
   const tusdAsset = new Asset("TUSD", deployerKp.publicKey());
   const xlmSacId = Asset.native().contractId(NETWORK);
@@ -432,7 +607,7 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
     deployerKp,
     Operation.setOptions({ setFlags: AuthRevocableFlag | AuthClawbackEnabledFlag }),
     [deployerKp],
-    { prepare: false },
+    { prepare: false, seqMap },
   );
 
   onProgress?.("Opening recipient TUSD trustline & deploying TUSD Stellar Asset Contract…");
@@ -442,16 +617,40 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
       recipientKp,
       Operation.changeTrust({ asset: tusdAsset }),
       [recipientKp],
-      { prepare: false },
+      { prepare: false, seqMap },
     ),
     submitStandardOp(
       rpcServer,
       deployerKp,
       Operation.createStellarAssetContract({ asset: tusdAsset }),
+      [deployerKp],
+      { prepare: true, seqMap },
     ),
   ]);
 
-  onProgress?.("Deploying fresh Mux204 vault instance (Hybrid AND + 81x Cold Recovery Hash)…");
+  onProgress?.("Checking mux204.wasm ledger state & instantiating vault…");
+  const contractCodeKey = xdr.LedgerKey.contractCode(
+    new xdr.LedgerKeyContractCode({ hash: wasmHash }),
+  );
+  let wasmCachedOnChain = false;
+  try {
+    const codeEntries = await rpcServer.getLedgerEntries(contractCodeKey);
+    wasmCachedOnChain = (codeEntries?.entries?.length ?? 0) > 0;
+  } catch {
+    wasmCachedOnChain = false;
+  }
+
+  if (!wasmCachedOnChain) {
+    onProgress?.("Uploading mux204.wasm bytes to Testnet before instantiating vault…");
+    await submitStandardOp(
+      rpcServer,
+      deployerKp,
+      Operation.uploadContractWasm({ wasm: wasmBytes }),
+      [deployerKp],
+      { prepare: true, seqMap },
+    );
+  }
+
   const buildCreateOp = (acc) =>
     Operation.createCustomContract({
       address: Address.fromString(acc),
@@ -466,19 +665,13 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
       ],
     });
 
-  let deployTx;
-  try {
-    deployTx = await submitStandardOp(rpcServer, deployerKp, buildCreateOp(deployerKp.publicKey()));
-  } catch (err) {
-    onProgress?.("Uploading mux204.wasm bytes to Testnet before instantiating vault…");
-    void err;
-    await submitStandardOp(
-      rpcServer,
-      deployerKp,
-      Operation.uploadContractWasm({ wasm: wasmBytes }),
-    );
-    deployTx = await submitStandardOp(rpcServer, deployerKp, buildCreateOp(deployerKp.publicKey()));
-  }
+  const deployTx = await submitStandardOp(
+    rpcServer,
+    deployerKp,
+    buildCreateOp(deployerKp.publicKey()),
+    [deployerKp],
+    { prepare: true, seqMap },
+  );
 
   const vaultContractId = Address.fromScVal(deployTx.returnValue).toString();
   if (!StrKey.isValidContract(vaultContractId)) {
@@ -495,6 +688,7 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
     wasmHash,
     deployTxHash: deployTx.txHash,
     defaultMuxId,
+    _highWaterSeq: seqMap,
     w1042: encodeMuxedContractAddress(vaultContractId, defaultMuxId),
     keys: {
       deployerKp,
@@ -588,6 +782,7 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
 
 export async function runStep1DepositAndReconcile(session, muxId = session.defaultMuxId, onStage) {
   const targetW = encodeMuxedContractAddress(session.vaultContractId, muxId);
+  const seqMap = getHighWaterSeqMap(session);
   onStage?.("broadcast_start", { detail: "Sending 50 XLM + 25 TUSD to W... address" });
 
   const xlmTx = await submitStandardOp(
@@ -599,6 +794,8 @@ export async function runStep1DepositAndReconcile(session, muxId = session.defau
       scAddr(targetW),
       scI128(500_000_000n),
     ),
+    [session.keys.deployerKp],
+    { prepare: true, seqMap },
   );
 
   const tusdTx = await submitStandardOp(
@@ -610,31 +807,47 @@ export async function runStep1DepositAndReconcile(session, muxId = session.defau
       scAddr(targetW),
       scI128(250_000_000n),
     ),
+    [session.keys.deployerKp],
+    { prepare: true, seqMap },
   );
 
   const startLedger = Math.min(xlmTx.ledger, tusdTx.ledger);
   const endLedger = Math.max(xlmTx.ledger, tusdTx.ledger) + 1;
-  const eventsRes = await session.server.getEvents({
-    startLedger,
-    endLedger,
-    filters: buildCap67DepositFilters({
-      vaultContractId: session.vaultContractId,
-      allowedSacIds: [session.xlmSacId, session.tusdSacId],
-    }),
-    limit: 50,
-  });
-
-  const parsed = await parseCap67DepositEvents(eventsRes.events ?? [], {
+  const filters = buildCap67DepositFilters({
     vaultContractId: session.vaultContractId,
     allowedSacIds: [session.xlmSacId, session.tusdSacId],
   });
-  const xlmEvt = parsed.find((d) => d.sacContractId === session.xlmSacId && d.muxId === BigInt(muxId));
-  const tusdEvt = parsed.find((d) => d.sacContractId === session.tusdSacId && d.muxId === BigInt(muxId));
+
+  let rawEvents = [];
+  let xlmEvt = null;
+  let tusdEvt = null;
+  for (let pollAttempt = 1; pollAttempt <= 5; pollAttempt++) {
+    const eventsRes = await session.server.getEvents({
+      startLedger,
+      endLedger,
+      filters,
+      limit: 100,
+    });
+    rawEvents = eventsRes.events ?? [];
+    const parsed = await parseCap67DepositEvents(rawEvents, {
+      vaultContractId: session.vaultContractId,
+      allowedSacIds: [session.xlmSacId, session.tusdSacId],
+    });
+    xlmEvt = parsed.find((d) => d.txHash === xlmTx.txHash && d.muxId === BigInt(muxId));
+    tusdEvt = parsed.find((d) => d.txHash === tusdTx.txHash && d.muxId === BigInt(muxId));
+    if (xlmEvt && tusdEvt) {
+      break;
+    }
+    if (pollAttempt < 5) {
+      await sleep(1000);
+    }
+  }
+
   if (!xlmEvt || !tusdEvt) {
     throw new Error("Expected both XLM transfer and TUSD mint CAP-0067 events to index");
   }
 
-  session.capturedDeposits = { rawEvents: eventsRes.events ?? [], xlmEvt, tusdEvt };
+  session.capturedDeposits = { rawEvents, xlmEvt, tusdEvt };
   await refreshSessionState(session);
 
   const sov = activeSovereignConfig(session);
@@ -726,6 +939,7 @@ export async function runSovereignMlDsa65Payout(
   amountStroops = 100_000_000n,
   onStage,
 ) {
+  const seqMap = getHighWaterSeqMap(session);
   const sov = activeSovereignConfig(session);
   const op = new Contract(session.vaultContractId).call(
     "withdraw_from_sub",
@@ -734,23 +948,40 @@ export async function runSovereignMlDsa65Payout(
     scAddr(session.keys.recipientKp.publicKey()),
     scI128(amountStroops),
   );
-  const sourceAccount = await session.server.getAccount(session.keys.deployerKp.publicKey());
 
-  const submitted = await submitOperations([op.toXdr("base64")], {
-    server: session.server,
-    sourceAccount,
-    vaultContractId: session.vaultContractId,
-    signPayload: sov.signPayload,
-    feePayerKeypair: session.keys.deployerKp,
-    networkPassphrase: NETWORK,
-    baseFee: String(Number(BASE_FEE) * 150),
-    onStage,
-  });
-
-  if (submitted.status !== "confirmed") {
-    throw new Error(`submitOperations ended with status=${submitted.status}`);
+  let submitted;
+  for (let retry = 1; retry <= 2; retry++) {
+    const sourceAccount = await loadSyncedAccount(
+      session.server,
+      session.keys.deployerKp.publicKey(),
+      seqMap,
+    );
+    submitted = await submitOperations([op.toXdr("base64")], {
+      server: session.server,
+      sourceAccount,
+      vaultContractId: session.vaultContractId,
+      signPayload: sov.signPayload,
+      feePayerKeypair: session.keys.deployerKp,
+      networkPassphrase: NETWORK,
+      baseFee: String(Number(BASE_FEE) * 150),
+      onStage,
+    });
+    if (submitted.status === "confirmed") {
+      markConfirmedSequence(submitted.prepared.tx, seqMap);
+      break;
+    }
+    if (submitted.status === "retryable" && retry < 2) {
+      await sleep(1500);
+      continue;
+    }
+    throw new Error(
+      `submitOperations status=${submitted.status} txHash=${submitted.txHash}${
+        submitted.error ? ` (${submitted.error})` : ""
+      }`,
+    );
   }
 
+  onStage?.("finalized", { txHash: submitted.txHash, ledger: submitted.ledger });
   const cap88 = await fetchCloseTimeMsForLedger(session.server, submitted.ledger);
   await refreshSessionState(session);
 
@@ -856,6 +1087,7 @@ export async function runClawbackAndReconcile(
   amountStroops = 50_000_000n,
   onStage,
 ) {
+  const seqMap = getHighWaterSeqMap(session);
   onStage?.("broadcast_start", { detail: "Issuer executing TUSD SAC.clawback on vault" });
   const clawbackTx = await submitStandardOp(
     session.server,
@@ -865,6 +1097,8 @@ export async function runClawbackAndReconcile(
       scAddr(session.vaultContractId),
       scI128(amountStroops),
     ),
+    [session.keys.deployerKp],
+    { prepare: true, seqMap },
   );
   const deficitState = await refreshSessionState(session);
 

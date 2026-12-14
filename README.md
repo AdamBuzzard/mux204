@@ -32,12 +32,19 @@ npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Termin
 - **Why Protocol 30:** Native `CAP-0087` `ML-DSA` host verification runs inside Soroban smart accounts today, and `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing directly onto `C...` contracts.
 
 ```js
-import { encodeMuxedContractAddress, prepareAndSignPqTransaction, signMlDsa, CTX_SOVEREIGN } from "@mux204/sdk";
+import {
+  CTX_SOVEREIGN,
+  encodeMuxedContractAddress,
+  encodeSovereignMlDsaSig,
+  prepareAndSignPqTransaction,
+  signMlDsa,
+} from "@mux204/sdk";
 
 const depositAddr = encodeMuxedContractAddress(VAULT_ID, 1042n); // Zero-rent W... deposit address
 const prepared = await prepareAndSignPqTransaction({
   server, tx, vaultContractId: VAULT_ID, networkPassphrase, feePayerKeypair,
-  signPayload: (hash32) => signMlDsa("MlDsa65", hash32, pqSecretKey, CTX_SOVEREIGN),
+  signPayload: (hash32) =>
+    encodeSovereignMlDsaSig(pqPkHash, signMlDsa("MlDsa65", hash32, pqSecretKey, CTX_SOVEREIGN)),
 });
 ```
 

@@ -236,21 +236,31 @@ async function verifyLiveContractAndClock(server) {
   assert.ok(unallocatedTusd >= 0n, `TUSD pool insolvent: delta=${unallocatedTusd}`);
 
   let headerEntry;
-  try {
-    const ledgersRes = await server.getLedgers({
-      startLedger: latestLedger.sequence,
-      pagination: { limit: 1 },
-    });
-    headerEntry = ledgersRes?.ledgers?.[0];
-  } catch {
-    const fallbackRes = await server.getLedgers({
-      startLedger: latestLedger.sequence - 1,
-      pagination: { limit: 1 },
-    });
-    headerEntry = fallbackRes?.ledgers?.[0];
+  let cap88 = null;
+  if (latestLedger?.headerXdr) {
+    try {
+      cap88 = extractCloseTimeMs(latestLedger.headerXdr);
+    } catch {
+      cap88 = null;
+    }
   }
-  assert.ok(headerEntry?.headerXdr, "Expected live ledger headerXdr");
-  const cap88 = extractCloseTimeMs(headerEntry.headerXdr);
+  if (!cap88) {
+    try {
+      const ledgersRes = await server.getLedgers({
+        startLedger: latestLedger.sequence,
+        pagination: { limit: 1 },
+      });
+      headerEntry = ledgersRes?.ledgers?.[0];
+    } catch {
+      const fallbackRes = await server.getLedgers({
+        startLedger: latestLedger.sequence - 1,
+        pagination: { limit: 1 },
+      });
+      headerEntry = fallbackRes?.ledgers?.[0];
+    }
+    assert.ok(headerEntry?.headerXdr, "Expected live ledger headerXdr");
+    cap88 = extractCloseTimeMs(headerEntry.headerXdr);
+  }
   assert.equal(cap88.hasMillisecondPrecision, true, "Expected Protocol 30 CAP-0088 ms precision");
   assert.ok(cap88.closeTimeMs.toString().length >= 13, "Expected 13-digit closeTimeMs");
 
@@ -261,15 +271,25 @@ async function verifyLiveContractAndClock(server) {
 
 async function fetchHorizonTxWithRetry(hash) {
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const res = await fetch(`${HORIZON_URL}/transactions/${hash}`);
-    if (res.ok) {
-      return res.json();
+    try {
+      const res = await fetch(`${HORIZON_URL}/transactions/${hash}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        return res.json();
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        continue;
+      }
+      throw new Error(`Horizon lookup failed for ${hash}: HTTP ${res.status}`);
+    } catch (err) {
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        continue;
+      }
+      throw err;
     }
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
-      continue;
-    }
-    throw new Error(`Horizon lookup failed for ${hash}: HTTP ${res.status}`);
   }
   throw new Error(`Horizon retries exhausted for ${hash}`);
 }

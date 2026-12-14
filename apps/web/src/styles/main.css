@@ -898,6 +898,13 @@ table.telemetry-table {
   font-weight: 700;
 }
 
+.stage-pill-blocked {
+  border-color: var(--crimson-border);
+  background: var(--crimson-bg);
+  color: var(--crimson);
+  font-weight: 700;
+}
+
 .receipt-log {
   display: grid;
   gap: 0.65rem;

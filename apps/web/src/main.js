@@ -146,6 +146,29 @@ function initTabs() {
 }
 
 // ── Telemetry & Stage Helpers ──
+const STAGE_START_FOR_DONE = {
+  pass1_done: "pass1_start",
+  sign_done: "sign_start",
+  pass2_done: "pass2_start",
+  finalized: "broadcast_start",
+};
+
+function pushStageEntry(entry, replaceStartStage = null) {
+  const last = appState.stageTrace[appState.stageTrace.length - 1];
+  const shouldReplace =
+    Boolean(last) &&
+    ((replaceStartStage && last.stage === replaceStartStage) ||
+      (replaceStartStage && typeof last.label === "string" && last.label.endsWith("…")));
+  if (shouldReplace) {
+    appState.stageTrace[appState.stageTrace.length - 1] = entry;
+  } else {
+    appState.stageTrace.push(entry);
+    if (appState.stageTrace.length > 5) {
+      appState.stageTrace.shift();
+    }
+  }
+}
+
 function setStageIndicator(stage, detail = {}) {
   const labels = {
     pass1_start: "Pass 1: Recording Simulation…",
@@ -159,9 +182,35 @@ function setStageIndicator(stage, detail = {}) {
     broadcast_start: detail.detail || "Submitting to Testnet RPC…",
     finalized: `Confirmed Ledger ${detail.ledger ?? "?"}`,
   };
-  appState.stageTrace.push(labels[stage] || stage);
-  if (appState.stageTrace.length > 5) {
-    appState.stageTrace.shift();
+  const label = labels[stage] || stage;
+  pushStageEntry({ stage, label }, STAGE_START_FOR_DONE[stage] || null);
+  renderPipelineIndicator();
+}
+
+function markStageBlocked(err, customLabel = null) {
+  let label = customLabel;
+  if (!label) {
+    if (err?.contractErrorCode != null) {
+      const passNum = err?.simulationPass ?? 2;
+      const errName = err.contractErrorName ? ` ${err.contractErrorName}` : "";
+      label = `Pass ${passNum} Blocked (#${err.contractErrorCode}${errName})`;
+    } else {
+      const rawMsg = String(err?.message || err || "Error")
+        .replace(/\s+/g, " ")
+        .trim();
+      const shortMsg = rawMsg.length > 36 ? `${rawMsg.slice(0, 33)}...` : rawMsg;
+      label = `Blocked (${shortMsg})`;
+    }
+  }
+  const entry = { label, tone: "blocked" };
+  const last = appState.stageTrace[appState.stageTrace.length - 1];
+  if (last && typeof last.label === "string" && last.label.endsWith("…")) {
+    appState.stageTrace[appState.stageTrace.length - 1] = entry;
+  } else {
+    appState.stageTrace.push(entry);
+    if (appState.stageTrace.length > 5) {
+      appState.stageTrace.shift();
+    }
   }
   renderPipelineIndicator();
 }
@@ -208,12 +257,17 @@ function renderPipelineIndicator() {
     return;
   }
   el.innerHTML = appState.stageTrace
-    .map(
-      (label, i) =>
-        `<span class="stage-pill ${
-          i === appState.stageTrace.length - 1 ? "stage-pill-active" : ""
-        }">${escapeHtml(label)}</span>`,
-    )
+    .map((item, i) => {
+      const label = typeof item === "string" ? item : item?.label ?? "";
+      const tone = typeof item === "object" ? item?.tone : null;
+      const cls =
+        tone === "blocked"
+          ? "stage-pill stage-pill-blocked"
+          : i === appState.stageTrace.length - 1
+            ? "stage-pill stage-pill-active"
+            : "stage-pill";
+      return `<span class="${cls}">${escapeHtml(label)}</span>`;
+    })
     .join("");
 }
 
@@ -864,6 +918,7 @@ async function runWithBusy(actionName, fn) {
   try {
     await fn();
   } catch (err) {
+    markStageBlocked(err);
     addReceipt({
       title: `Action failed (${actionName})`,
       statusLabel: "✕ ERROR",
@@ -909,12 +964,13 @@ async function handleLaunchSession() {
       server,
       onProgress: (msg) => {
         appState.launchMessage = msg;
-        appState.stageTrace = [msg];
+        appState.stageTrace = [{ label: msg }];
         renderHeroLaunchCard();
         renderPipelineIndicator();
       },
     });
     appState.session = session;
+    appState.stageTrace = [{ label: "Vault Deployed (Epoch 0)" }];
     appState.inspectorWInput = session.w1042;
     appState.inspectorContractInput = session.vaultContractId;
     appState.inspectorMuxIdInput = "1042";
@@ -967,6 +1023,7 @@ async function handleStep1Spoof() {
   if (!appState.session) return;
   await runWithBusy("step1-spoof", async () => {
     appState.spoofResult = await runFakeSacSpoofCheck(appState.session);
+    markStageBlocked(null, `CAP-0067 Filter Blocked (${appState.spoofResult.reason})`);
     addReceipt({
       title: "CAP-0067 Fake-SAC Spoof Verification",
       statusLabel: "✕ FILTERED (FAIL-CLOSED)",
@@ -1041,6 +1098,7 @@ async function handleAttackEd25519() {
       throw new Error("Expected PqOnlyModeActive rejection but call succeeded");
     } catch (err) {
       appState.diffResult = extractDiffData("Attack 1: Post-Lockdown OperatorEd25519 Rejected", err);
+      markStageBlocked(err);
       addReceipt({
         title: "Attack 1: Classical OperatorEd25519 Post-Lockdown",
         statusLabel: `✕ BLOCKED (#${err?.contractErrorCode ?? "?"})`,
@@ -1064,6 +1122,7 @@ async function handleAttackDirectSac() {
         "Attack 2: Direct XLM_SAC.transfer(vault, ...) Bypass Rejected",
         err,
       );
+      markStageBlocked(err);
       addReceipt({
         title: "Attack 2: Direct External SAC Transfer Bypass",
         statusLabel: `✕ BLOCKED (#${err?.contractErrorCode ?? "?"})`,
@@ -1144,6 +1203,7 @@ async function handleStep3OverCapAttack() {
         "Operator ML-DSA-44 Over Per-Tx Cap (6.0000001 XLM > 6.0000000 Cap)",
         err,
       );
+      markStageBlocked(err);
       addReceipt({
         title: "Attack: Bounded Operator ML-DSA-44 Over Per-Tx Cap",
         statusLabel: `✕ BLOCKED (#${err?.contractErrorCode ?? "?"})`,
@@ -1188,6 +1248,7 @@ async function handleOldEpochAttack() {
         "Wiped Epoch-0 Sovereign Rejected After Cold Recovery",
         err,
       );
+      markStageBlocked(err);
       addReceipt({
         title: "Post-Recovery Check: Old Epoch-0 Sovereign Rejected",
         statusLabel: `✕ BLOCKED (#${err?.contractErrorCode ?? "?"})`,
@@ -1212,6 +1273,7 @@ async function handleTimelockTest() {
         "7-Day Timelock Enforcement: Premature execute_upgrade() Rejected",
         blockedErr,
       );
+      markStageBlocked(blockedErr);
     }
     addReceipt({
       title: "7-Day Timelocked propose_upgrade + Immediate execute_upgrade Check",

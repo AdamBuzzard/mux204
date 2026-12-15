@@ -509,6 +509,38 @@ test("sim.js preserves high inclusion fees, catches restorePreamble, supports de
       err.contractErrorName === "UpgradeTimelocked",
   );
 
+  // Pass 1 external-contract rejection (e.g., SAC #10 BalanceError) preserves code without mux204 error name
+  const externalSacId = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const extTx = new TransactionBuilder(acc, {
+    fee: String(callerFee),
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(new Contract(externalSacId).call("balance", new Address(vaultId).toScVal()))
+    .setTimeout(30)
+    .build();
+  await assert.rejects(
+    () =>
+      prepareAndSignPqTransaction({
+        server: {
+          async simulateTransaction() {
+            return {
+              error: "HostError: Error(Contract, #10)",
+              events: [],
+            };
+          },
+        },
+        tx: extTx,
+        vaultContractId: vaultId,
+        signPayload: () => xdr.ScVal.scvVec([xdr.ScVal.scvSymbol("MockSig")]),
+        networkPassphrase: Networks.TESTNET,
+      }),
+    (err) =>
+      err.simulationPass === 1 &&
+      err.rawHostError === "HostError: Error(Contract, #10)" &&
+      err.contractErrorCode === 10 &&
+      err.contractErrorName === null,
+  );
+
   // RestoreRequiredError surfaced cleanly when restorePreamble is present
   await assert.rejects(
     () =>

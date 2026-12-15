@@ -490,12 +490,12 @@ function renderRailContent() {
             Trigger 1-Tx Q-Day Lockdown (activate_pq_only_mode)
           </button>
           <button id="btn-step2-attack-ed" type="button" class="btn btn-secondary" ${
-            disabled || !st?.pqOnlyMode ? "disabled" : ""
+            disabled || !st?.pqOnlyMode || subXlm < 10_000_000n ? "disabled" : ""
           }>
             Attack 1: Fire Classical Ed25519 Operator
           </button>
           <button id="btn-step2-attack-sac" type="button" class="btn btn-secondary" ${
-            disabled ? "disabled" : ""
+            disabled || xlmSac < 10_000_000n ? "disabled" : ""
           }>
             Attack 2: Direct SAC.transfer(vault, ...) Bypass
           </button>
@@ -535,7 +535,7 @@ function renderRailContent() {
             3C. Operator ML-DSA-44 Payout (8 TUSD ≤ 10 Cap)
           </button>
           <button id="btn-step3-op44-overcap" type="button" class="btn btn-secondary" ${
-            disabled ? "disabled" : ""
+            disabled || subXlm < 60_000_001n ? "disabled" : ""
           }>
             3D. Attack: Operator Over Per-Tx Cap (6.0000001 XLM)
           </button>
@@ -627,7 +627,7 @@ function renderInspectorContent() {
             Execute 81x ML-DSA-87 Cold Recovery (Epoch 0 -&gt; 1)
           </button>
           <button id="btn-old-epoch-attack" type="button" class="btn btn-secondary" ${
-            disabled || epoch < 1 ? "disabled" : ""
+            disabled || epoch < 1 || (st?.subXlm1042 ?? 0n) < 10_000_000n ? "disabled" : ""
           }>
             Verify Old Epoch-0 Key Rejected (#6 InvalidSigner)
           </button>

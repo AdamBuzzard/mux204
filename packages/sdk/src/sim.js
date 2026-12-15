@@ -90,12 +90,32 @@ function getCredentialSignature(entry) {
   return creds.value?.signature ?? null;
 }
 
+function extractInvokeTargetContractId(invokeOp) {
+  try {
+    const fn = invokeOp?.func;
+    if (!fn) return null;
+    if (fn.type === "hostFunctionTypeInvokeContract") {
+      const scAddr = fn.invokeContract?.contractAddress ?? fn.value?.contractAddress;
+      return scAddr ? Address.fromScAddress(scAddr).toString() : null;
+    }
+    if (typeof fn.switch === "function" && fn.switch().name === "hostFunctionTypeInvokeContract") {
+      const args = typeof fn.invokeContract === "function" ? fn.invokeContract() : fn.invokeContract;
+      const scAddr =
+        typeof args?.contractAddress === "function" ? args.contractAddress() : args?.contractAddress;
+      return scAddr ? Address.fromScAddress(scAddr).toString() : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function buildDiagnosticDetail(sim) {
   const diag = sim?.events ?? [];
   return diag.length > 0 ? ` (${diag.length} diagnostic events)` : "";
 }
 
-function buildSimulationError(passLabel, sim) {
+function buildSimulationError(passLabel, sim, { isVaultTarget = true } = {}) {
   let code = extractContractErrorCode(sim?.events ?? []);
   if (code === null && typeof sim?.error === "string") {
     const match = /Error\(Contract,\s*#(\d+)\)/.exec(sim.error);
@@ -103,7 +123,7 @@ function buildSimulationError(passLabel, sim) {
       code = Number(match[1]);
     }
   }
-  const codeName = code !== null ? (MUX204_ERROR_NAMES[code] ?? null) : null;
+  const codeName = code !== null && isVaultTarget ? (MUX204_ERROR_NAMES[code] ?? null) : null;
   const codeSuffix =
     code !== null ? ` [Error(Contract, #${code}${codeName ? ` ${codeName}` : ""})]` : "";
   const err = new Error(
@@ -234,10 +254,13 @@ export async function prepareAndSignPqTransaction({
     throw new TypeError("Transaction must contain exactly one invokeHostFunction operation");
   }
 
+  const invokeTargetId = extractInvokeTargetContractId(tx.operations[invokeIdx]);
+  const isVaultTarget = !invokeTargetId || invokeTargetId === vaultContractId;
+
   onStage?.("pass1_start");
   const sim1 = await server.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim1)) {
-    throw buildSimulationError("Pass 1 recording simulation", sim1);
+    throw buildSimulationError("Pass 1 recording simulation", sim1, { isVaultTarget });
   }
   if (rpc.Api.isSimulationRestore(sim1)) {
     throw new RestoreRequiredError(

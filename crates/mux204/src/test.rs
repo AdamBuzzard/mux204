@@ -7,7 +7,7 @@ use mux204_verifier::mldsa::{
 };
 use proptest::prelude::*;
 use soroban_sdk::{
-    auth::{Context, ContractContext, CustomAccountInterface},
+    auth::{Context, ContractContext, CreateContractHostFnContext, CustomAccountInterface},
     contract, contractimpl,
     crypto::Hash,
     testutils::{Address as _, IssuerFlags, Ledger, MuxedAddress as _},
@@ -15,11 +15,12 @@ use soroban_sdk::{
     vec,
     xdr::{
         HashIdPreimage, HashIdPreimageSorobanAuthorizationWithAddress, InvokeContractArgs,
-        Limits, ScAddress, ScSymbol, ScVal, SorobanAddressCredentials,
+        Limits, ScAddress, ScError, ScSymbol, ScVal, SorobanAddressCredentials,
         SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
         SorobanCredentials, StringM, VecM, WriteXdr,
     },
-    Address, Bytes, BytesN, Env, IntoVal, MuxedAddress, Symbol, TryFromVal, Val,
+    Address, Bytes, BytesN, ContractExecutable, Env, IntoVal, MuxedAddress, Symbol, TryFromVal,
+    Val,
 };
 
 use crate::{DataKey, Error, Mux204, Mux204Client, OperatorScheme, VaultSignature};
@@ -263,7 +264,7 @@ fn withdraw_context(
 }
 
 #[test]
-fn test_atomic_deposit_and_crit01_guards() {
+fn test_atomic_deposit_and_ingress_guards() {
     let f = setup();
     f.env.mock_all_auths();
     let client = Mux204Client::new(&f.env, &f.vault);
@@ -285,13 +286,13 @@ fn test_atomic_deposit_and_crit01_guards() {
     assert_eq!(client.total_allocated(&f.token_a), 600);
     assert_eq!(client.unallocated_balance(&f.token_a), 0);
 
-    // [CRIT-01] Block invoker-auth self-drain: from == self_addr must fail!
+    // Block invoker-auth self-drain: from == self_addr must fail!
     assert_eq!(
         client.try_deposit_muxed(&f.vault, &w_1042, &f.token_a, &500),
         Err(Ok(Error::InvalidDeposit))
     );
 
-    // [CRIT-01] Block wrong W... base address targeting a different contract!
+    // Block wrong W... base address targeting a different contract!
     let other_contract = f.env.register(DummyContract, ());
     let wrong_w = MuxedAddress::new(other_contract, 1042);
     assert_eq!(
@@ -299,7 +300,7 @@ fn test_atomic_deposit_and_crit01_guards() {
         Err(Ok(Error::InvalidMuxTarget))
     );
 
-    // [CRIT-01] Block non-SAC arbitrary Wasm contracts.
+    // Block non-SAC arbitrary Wasm contracts.
     let fake_token = f.env.register(DummyContract, ());
     assert_eq!(
         client.try_deposit_muxed(&customer, &w_1042, &fake_token, &100),
@@ -439,7 +440,7 @@ fn test_hybrid_truth_table_withdraw_and_direct_sac_blocked() {
     assert_eq!(client.sub_balance(&1042, &f.token_a), 650);
     assert_eq!(TokenClient::new(&f.env, &f.token_a).balance(&recipient), 150);
 
-    // 5. [CRIT-04] Self-transfer withdraw back to W... targeting self_addr MUST fail (#23)!
+    // 5. Self-transfer withdraw back to W... targeting self_addr MUST fail (#23)!
     let self_w = MuxedAddress::new(f.vault.clone(), 999);
     let self_inv = make_contract_invocation(
         &f.env,
@@ -460,7 +461,7 @@ fn test_hybrid_truth_table_withdraw_and_direct_sac_blocked() {
         Err(Ok(Error::SelfTransferNotAllowed))
     );
 
-    // 6. [CRIT-02] Direct SAC.transfer(vault, attacker, 50) fails #4 DirectExternalCallForbidden!
+    // 6. Direct SAC.transfer(vault, attacker, 50) fails #4 DirectExternalCallForbidden!
     let attacker = Address::generate(&f.env);
     let ext_contexts = vec![
         &f.env,
@@ -557,7 +558,7 @@ fn test_operators_cap88_per_ledger_smurfing_and_q_day_lockdown() {
     nonce += 1;
     client.withdraw_from_sub(&1, &f.token_a, &to_ext, &40);
 
-    // [MED-02] Attempting a second withdrawal of 15 in the SAME ledger (40 + 15 = 55 > 50) MUST fail PerTxCapExceeded (#13)!
+    // Attempting a second withdrawal of 15 in the SAME ledger (40 + 15 = 55 > 50) MUST fail PerTxCapExceeded (#13)!
     let d22 = direct_digest(&f.env, &[0x22; 32]);
     let same_ledger_sig = VaultSignature::OperatorEd25519(
         op_ed_id.clone(),
@@ -569,7 +570,7 @@ fn test_operators_cap88_per_ledger_smurfing_and_q_day_lockdown() {
         Err(Error::PerTxCapExceeded)
     );
 
-    // [MED-02] Multi-entry BatchCaller atomic burst in SAME ledger (40 + 40 = 80 > per_tx_cap 50) MUST fail!
+    // Multi-entry BatchCaller atomic burst in SAME ledger (30 + 30 = 60 > per_tx_cap 50) MUST fail!
     let batch = f.env.register(BatchCaller, ());
     let e_batch_1 = make_op_ed_entry(30, &f.token_a, nonce);
     nonce += 1;
@@ -580,7 +581,7 @@ fn test_operators_cap88_per_ledger_smurfing_and_q_day_lockdown() {
         .try_double_withdraw(&f.vault, &1, &f.token_a, &to_ext, &30)
         .is_err());
 
-    // [MED-02] True MultiContextForbiddenForOperator (#5) when 2 self-contract contexts share one auth entry!
+    // True MultiContextForbiddenForOperator (#5) when 2 self-contract contexts share one auth entry!
     let c1 = withdraw_context(&f.env, &f.vault, 1, &f.token_a, &to_ext, 10);
     let two_ctx = vec![&f.env, c1.clone(), c1];
     assert_eq!(
@@ -658,7 +659,7 @@ fn test_operators_cap88_per_ledger_smurfing_and_q_day_lockdown() {
         .try_withdraw_from_sub(&1, &f.token_a, &to_ext, &10)
         .is_err());
 
-    // [HIGH-02] Classical Sovereign/Operator additions also blocked post-lockdown (#8 PqOnlyModeActive)
+    // Classical Sovereign/Operator additions also blocked post-lockdown (#8 PqOnlyModeActive)
     let _reconciler_addr = &f.reconciler;
     f.env.mock_all_auths();
     assert_eq!(
@@ -875,7 +876,7 @@ fn test_cold_recovery_timelock_epoch_wipe_monotonic_lockdown_and_clawback() {
     assert_eq!(client.signer_epoch(), 1);
     assert!(client.pq_only_mode());
 
-    // [HIGH-02] Verify Reconciler & PendingUpgrade were wiped AND PqOnlyMode cannot downgrade!
+    // Verify Reconciler & PendingUpgrade were wiped AND PqOnlyMode cannot downgrade!
     f.env.as_contract(&f.vault, || {
         assert!(!f.env.storage().instance().has(&DataKey::Reconciler));
         assert!(!f.env.storage().instance().has(&DataKey::PendingUpgrade));
@@ -939,7 +940,7 @@ fn test_timelocked_upgrades_freeze_and_zero_guards() {
     f.env.mock_all_auths();
     let client = Mux204Client::new(&f.env, &f.vault);
 
-    // [HIGH-02] Reject [0u8; 32] across setters
+    // Reject [0u8; 32] across setters
     let zero32 = BytesN::from_array(&f.env, &[0u8; 32]);
 
     assert_eq!(
@@ -959,7 +960,7 @@ fn test_timelocked_upgrades_freeze_and_zero_guards() {
         Err(Ok(Error::ZeroKeyOrHashNotAllowed))
     );
 
-    // [HIGH-01] Timelocked upgrade lifecycle
+    // Timelocked upgrade lifecycle
     assert_eq!(
         client.try_execute_upgrade(),
         Err(Ok(Error::UpgradeNotPending))
@@ -1019,7 +1020,7 @@ fn test_operator_gen_wipe_cap_range_zero_balance_and_ttl_helpers() {
     let (op_sk, op_pk) = gen_ed(21);
     let op_id = client.set_operator(&OperatorScheme::Ed25519, &Bytes::from_slice(&f.env, &op_pk));
 
-    // [MED-01] Invalid cap range & non-SAC token blocked
+    // Invalid cap range & non-SAC token blocked
     assert_eq!(
         client.try_set_operator_policy(&op_id, &f.token_a, &101, &100, &(1_765_728_000 + 1000)),
         Err(Ok(Error::InvalidCapRange))
@@ -1052,7 +1053,7 @@ fn test_operator_gen_wipe_cap_range_zero_balance_and_ttl_helpers() {
         Err(Error::OperatorTokenNotAllowed)
     );
 
-    // Re-add policy, test remove_operator_policy, and test [LOW-01] zero-balance persistent removal
+    // Re-add policy, test remove_operator_policy, and test zero-balance persistent removal
     client.set_operator_policy(&op_id, &f.token_a, &50, &100, &(1_765_728_000 + 1000));
     client.remove_operator_policy(&op_id, &f.token_a);
     let d13 = direct_digest(&f.env, &[0x13; 32]);
@@ -1272,4 +1273,1417 @@ proptest! {
             }
         }
     }
+}
+
+fn sign_sovereign_pq_entry<P: MlDsaParams>(
+    env: &Env,
+    vault: &Address,
+    sk: &MldsaSigningKey<P>,
+    pk_hash: &BytesN<32>,
+    inv: &SorobanAuthorizedInvocation,
+    nonce: i64,
+    ctx: &[u8],
+) -> SorobanAuthorizationEntry {
+    let exp = env.ledger().sequence() + 100;
+    let payload = compute_auth_payload(env, vault, inv, nonce, exp);
+    let pq_sig = sk
+        .expanded_key()
+        .sign_deterministic(&payload, ctx)
+        .unwrap()
+        .encode()
+        .to_vec();
+    build_signed_auth_entry(
+        env,
+        vault,
+        inv.clone(),
+        nonce,
+        VaultSignature::SovereignMlDsa(pk_hash.clone(), Bytes::from_slice(env, &pq_sig)),
+    )
+}
+
+fn sign_cold_witness_entry(
+    env: &Env,
+    vault: &Address,
+    sk: &MldsaSigningKey<MlDsa87>,
+    raw_pk: &[u8],
+    inv: &SorobanAuthorizedInvocation,
+    nonce: i64,
+    ctx: &[u8],
+) -> SorobanAuthorizationEntry {
+    let exp = env.ledger().sequence() + 100;
+    let payload = compute_auth_payload(env, vault, inv, nonce, exp);
+    let sig_87 = sk
+        .expanded_key()
+        .sign_deterministic(&payload, ctx)
+        .unwrap()
+        .encode()
+        .to_vec();
+    build_signed_auth_entry(
+        env,
+        vault,
+        inv.clone(),
+        nonce,
+        VaultSignature::ColdRecoveryWitness(
+            PqScheme::MlDsa87,
+            Bytes::from_slice(env, raw_pk),
+            Bytes::from_slice(env, &sig_87),
+        ),
+    )
+}
+
+fn dummy_hybrid_sig(env: &Env, f: &Fixture) -> VaultSignature {
+    let dummy_pq = Bytes::from_slice(env, &[0u8; 3309]);
+    let dummy_ed = BytesN::from_array(env, &[0u8; 64]);
+    VaultSignature::Hybrid(
+        BytesN::from_array(env, &f.ed_pk),
+        dummy_ed,
+        f.pq65_hash.clone(),
+        dummy_pq,
+    )
+}
+
+#[test]
+fn test_protocol30_budget_metering_all_auth_schemes() {
+    let env_iso = Env::default();
+    let msg = Bytes::from_slice(&env_iso, &[0x55u8; 32]);
+
+    let (ed_sk, ed_pk) = gen_ed(71);
+    let ed_pk_n = BytesN::from_array(&env_iso, &ed_pk);
+    let ed_sig_n = BytesN::from_array(&env_iso, &ed_sk.sign(&[0x55u8; 32]).to_bytes());
+    env_iso.cost_estimate().budget().reset_default();
+    env_iso.crypto().ed25519_verify(&ed_pk_n, &msg, &ed_sig_n);
+    let cpu_ed = env_iso.cost_estimate().budget().cpu_instruction_cost();
+    let mem_ed = env_iso.cost_estimate().budget().memory_bytes_cost();
+
+    let (sk44, pk44) = gen_mldsa::<MlDsa44>(72);
+    let ctx44 = Bytes::from_slice(&env_iso, CTX_OPERATOR);
+    let sig44 = sk44
+        .expanded_key()
+        .sign_deterministic(&[0x55u8; 32], CTX_OPERATOR)
+        .unwrap()
+        .encode()
+        .to_vec();
+    let pk44_n = BytesN::<1312>::try_from(&Bytes::from_slice(&env_iso, &pk44)).unwrap();
+    let sig44_n = BytesN::<2420>::try_from(&Bytes::from_slice(&env_iso, &sig44)).unwrap();
+    env_iso.cost_estimate().budget().reset_default();
+    env_iso.crypto().ml_dsa_44_verify(&pk44_n, &msg, &sig44_n, &ctx44);
+    let cpu_44 = env_iso.cost_estimate().budget().cpu_instruction_cost();
+    let mem_44 = env_iso.cost_estimate().budget().memory_bytes_cost();
+
+    let (sk65, pk65) = gen_mldsa::<MlDsa65>(73);
+    let ctx65 = Bytes::from_slice(&env_iso, CTX_SOVEREIGN);
+    let sig65 = sk65
+        .expanded_key()
+        .sign_deterministic(&[0x55u8; 32], CTX_SOVEREIGN)
+        .unwrap()
+        .encode()
+        .to_vec();
+    let pk65_n = BytesN::<1952>::try_from(&Bytes::from_slice(&env_iso, &pk65)).unwrap();
+    let sig65_n = BytesN::<3309>::try_from(&Bytes::from_slice(&env_iso, &sig65)).unwrap();
+    env_iso.cost_estimate().budget().reset_default();
+    env_iso.crypto().ml_dsa_65_verify(&pk65_n, &msg, &sig65_n, &ctx65);
+    let cpu_65 = env_iso.cost_estimate().budget().cpu_instruction_cost();
+    let mem_65 = env_iso.cost_estimate().budget().memory_bytes_cost();
+
+    let (sk87, pk87) = gen_mldsa::<MlDsa87>(74);
+    let ctx87 = Bytes::from_slice(&env_iso, CTX_COLD_RECOVERY);
+    let sig87 = sk87
+        .expanded_key()
+        .sign_deterministic(&[0x55u8; 32], CTX_COLD_RECOVERY)
+        .unwrap()
+        .encode()
+        .to_vec();
+    let pk87_n = BytesN::<2592>::try_from(&Bytes::from_slice(&env_iso, &pk87)).unwrap();
+    let sig87_n = BytesN::<4627>::try_from(&Bytes::from_slice(&env_iso, &sig87)).unwrap();
+    env_iso.cost_estimate().budget().reset_default();
+    env_iso.crypto().ml_dsa_87_verify(&pk87_n, &msg, &sig87_n, &ctx87);
+    let cpu_87 = env_iso.cost_estimate().budget().cpu_instruction_cost();
+    let mem_87 = env_iso.cost_estimate().budget().memory_bytes_cost();
+
+    assert!(cpu_ed > 0 && cpu_ed < cpu_44 && cpu_44 < cpu_65 && cpu_65 < cpu_87);
+    assert!(cpu_65 < 4_000_000);
+
+    // End-to-end vault metering across all 5 VaultSignature variants
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &2_000);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_a, &2_000);
+
+    let (op_ed_sk, op_ed_pk) = gen_ed(81);
+    let (op_pq_sk, op_pq_pk) = gen_mldsa::<MlDsa44>(82);
+    let op_ed_id = client.set_operator(&OperatorScheme::Ed25519, &Bytes::from_slice(&f.env, &op_ed_pk));
+    let op_pq_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pq_pk));
+    let valid_until = 1_765_728_000_u64 + 100_000;
+    client.set_operator_policy(&op_ed_id, &f.token_a, &100, &500, &valid_until);
+    client.set_operator_policy(&op_pq_id, &f.token_a, &100, &500, &valid_until);
+
+    let to_ext = MuxedAddress::from(recipient);
+    let w_inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "withdraw_from_sub",
+        std::vec![
+            1_u64.into_val(&f.env),
+            f.token_a.into_val(&f.env),
+            to_ext.clone().into_val(&f.env),
+            50_i128.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+
+    // 1. OperatorEd25519
+    f.env.ledger().with_mut(|li| li.sequence_number += 1);
+    let p_op_ed = compute_auth_payload(&f.env, &f.vault, &w_inv, 1, f.env.ledger().sequence() + 100);
+    let s_op_ed = op_ed_sk.sign(&p_op_ed).to_bytes();
+    f.env.set_auths(&[build_signed_auth_entry(
+        &f.env,
+        &f.vault,
+        w_inv.clone(),
+        1,
+        VaultSignature::OperatorEd25519(op_ed_id, BytesN::from_array(&f.env, &s_op_ed)),
+    )]);
+    f.env.cost_estimate().budget().reset_default();
+    client.withdraw_from_sub(&1, &f.token_a, &to_ext, &50);
+    let cpu_op_ed = f.env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_op_ed = f.env.cost_estimate().budget().memory_bytes_cost();
+
+    // 2. OperatorMlDsa44
+    f.env.ledger().with_mut(|li| li.sequence_number += 1);
+    let p_op_44 = compute_auth_payload(&f.env, &f.vault, &w_inv, 2, f.env.ledger().sequence() + 100);
+    let s_op_44 = op_pq_sk
+        .expanded_key()
+        .sign_deterministic(&p_op_44, CTX_OPERATOR)
+        .unwrap()
+        .encode()
+        .to_vec();
+    f.env.set_auths(&[build_signed_auth_entry(
+        &f.env,
+        &f.vault,
+        w_inv.clone(),
+        2,
+        VaultSignature::OperatorMlDsa44(op_pq_id, Bytes::from_slice(&f.env, &s_op_44)),
+    )]);
+    f.env.cost_estimate().budget().reset_default();
+    client.withdraw_from_sub(&1, &f.token_a, &to_ext, &50);
+    let cpu_op_44 = f.env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_op_44 = f.env.cost_estimate().budget().memory_bytes_cost();
+
+    // 3. Hybrid AND (Ed25519 + ML-DSA-65)
+    f.env.set_auths(&[sign_hybrid(&f, &w_inv, 3, CTX_SOVEREIGN)]);
+    f.env.cost_estimate().budget().reset_default();
+    client.withdraw_from_sub(&1, &f.token_a, &to_ext, &50);
+    let cpu_hybrid = f.env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_hybrid = f.env.cost_estimate().budget().memory_bytes_cost();
+
+    // Engage Q-Day Lockdown (excluded from scheme metering)
+    let lock_inv =
+        make_contract_invocation(&f.env, &f.vault, "activate_pq_only_mode", std::vec![], std::vec![]);
+    f.env.set_auths(&[sign_hybrid(&f, &lock_inv, 4, CTX_SOVEREIGN)]);
+    client.activate_pq_only_mode();
+
+    // 4. Pure SovereignMlDsa(ML-DSA-65)
+    f.env.set_auths(&[sign_sovereign_pq_entry(
+        &f.env,
+        &f.vault,
+        &f.pq65_sk,
+        &f.pq65_hash,
+        &w_inv,
+        5,
+        CTX_SOVEREIGN,
+    )]);
+    f.env.cost_estimate().budget().reset_default();
+    client.withdraw_from_sub(&1, &f.token_a, &to_ext, &50);
+    let cpu_sov_65 = f.env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_sov_65 = f.env.cost_estimate().budget().memory_bytes_cost();
+
+    // 5. ColdRecoveryWitness(ML-DSA-87)
+    let (_, next_pq_pk) = gen_mldsa::<MlDsa65>(83);
+    let next_pq_bytes = Bytes::from_slice(&f.env, &next_pq_pk);
+    let rec_inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "execute_cold_recovery",
+        std::vec![
+            Option::<BytesN<32>>::None.into_val(&f.env),
+            PqScheme::MlDsa65.into_val(&f.env),
+            next_pq_bytes.clone().into_val(&f.env),
+            Option::<BytesN<32>>::None.into_val(&f.env),
+            false.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    f.env.set_auths(&[sign_cold_witness_entry(
+        &f.env,
+        &f.vault,
+        &f.cold87_sk,
+        &f.cold87_pk,
+        &rec_inv,
+        6,
+        CTX_COLD_RECOVERY,
+    )]);
+    f.env.cost_estimate().budget().reset_default();
+    client.execute_cold_recovery(&None, &PqScheme::MlDsa65, &next_pq_bytes, &None, &false);
+    let cpu_cold_87 = f.env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_cold_87 = f.env.cost_estimate().budget().memory_bytes_cost();
+
+    std::println!(
+        "ISO verify CPU/Mem -> Ed25519: {cpu_ed}/{mem_ed}, ML-DSA-44: {cpu_44}/{mem_44}, ML-DSA-65: {cpu_65}/{mem_65}, ML-DSA-87: {cpu_87}/{mem_87}"
+    );
+    std::println!(
+        "E2E Vault CPU/Mem -> OpEd25519: {cpu_op_ed}/{mem_op_ed}, OpMlDsa44: {cpu_op_44}/{mem_op_44}, Hybrid: {cpu_hybrid}/{mem_hybrid}, SovMlDsa65: {cpu_sov_65}/{mem_sov_65}, Cold87: {cpu_cold_87}/{mem_cold_87}"
+    );
+
+    assert!(cpu_op_ed < cpu_op_44);
+    assert!(cpu_sov_65 < cpu_hybrid);
+    for c in [cpu_op_ed, cpu_op_44, cpu_hybrid, cpu_sov_65, cpu_cold_87] {
+        assert!(c > 0 && c < 15_000_000);
+    }
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #39)")]
+fn test_constructor_rejects_zero_cold_recovery_hash() {
+    let env = Env::default();
+    let (_, ed_pk) = gen_ed(6);
+    let (_, pq_pk) = gen_mldsa::<MlDsa65>(6);
+    env.register(
+        Mux204,
+        (
+            BytesN::from_array(&env, &ed_pk),
+            PqScheme::MlDsa65,
+            Bytes::from_slice(&env, &pq_pk),
+            BytesN::from_array(&env, &[0u8; 32]),
+            Option::<Address>::None,
+        ),
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #28)")]
+fn test_constructor_rejects_invalid_pq_pk_length() {
+    let env = Env::default();
+    let (_, ed_pk) = gen_ed(7);
+    env.register(
+        Mux204,
+        (
+            BytesN::from_array(&env, &ed_pk),
+            PqScheme::MlDsa65,
+            Bytes::from_slice(&env, &[7u8; 32]),
+            sha256_bytes(&env, b"cold"),
+            Option::<Address>::None,
+        ),
+    );
+}
+
+#[test]
+fn test_sovereign_self_lockout_protection_and_multi_scheme_rotation() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = MuxedAddress::from(Address::generate(&f.env));
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 5), &f.token_a, &500);
+
+    // Self-lockout guards and nonexistent signer checks
+    assert_eq!(
+        client.try_remove_sovereign_pq(&f.pq65_hash),
+        Err(Ok(Error::CannotRemoveLastSovereign))
+    );
+    assert_eq!(
+        client.try_remove_sovereign_pq(&sha256_bytes(&f.env, b"missing")),
+        Err(Ok(Error::InvalidSigner))
+    );
+    assert_eq!(
+        client.try_remove_sovereign_ed25519(&BytesN::from_array(&f.env, &f.ed_pk)),
+        Err(Ok(Error::CannotRemoveLastSovereign))
+    );
+    assert_eq!(
+        client.try_remove_sovereign_ed25519(&BytesN::from_array(&f.env, &[0x44u8; 32])),
+        Err(Ok(Error::InvalidSigner))
+    );
+
+    // Add ML-DSA-44 and ML-DSA-87 sovereign signers
+    let (sk44, pk44) = gen_mldsa::<MlDsa44>(41);
+    let (sk87, pk87) = gen_mldsa::<MlDsa87>(42);
+    let h44 = client.add_sovereign_pq(&PqScheme::MlDsa44, &Bytes::from_slice(&f.env, &pk44));
+    assert_eq!(client.sovereign_count(), 2);
+    let h87 = client.add_sovereign_pq(&PqScheme::MlDsa87, &Bytes::from_slice(&f.env, &pk87));
+    assert_eq!(client.sovereign_count(), 3);
+
+    // Safe to remove original ML-DSA-65 sovereign once backups exist
+    client.remove_sovereign_pq(&f.pq65_hash);
+    assert_eq!(client.sovereign_count(), 2);
+
+    // Engage lockdown, then removing the final classical Ed25519 key succeeds
+    client.activate_pq_only_mode();
+    client.remove_sovereign_ed25519(&BytesN::from_array(&f.env, &f.ed_pk));
+
+    // Authorize real withdrawals with ML-DSA-44 and ML-DSA-87 sovereign keys
+    f.env.set_auths(&[]);
+    let inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "withdraw_from_sub",
+        std::vec![
+            5_u64.into_val(&f.env),
+            f.token_a.into_val(&f.env),
+            recipient.clone().into_val(&f.env),
+            100_i128.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    f.env.set_auths(&[sign_sovereign_pq_entry(
+        &f.env,
+        &f.vault,
+        &sk44,
+        &h44,
+        &inv,
+        1,
+        CTX_SOVEREIGN,
+    )]);
+    client.withdraw_from_sub(&5, &f.token_a, &recipient, &100);
+
+    f.env.set_auths(&[sign_sovereign_pq_entry(
+        &f.env,
+        &f.vault,
+        &sk87,
+        &h87,
+        &inv,
+        2,
+        CTX_SOVEREIGN,
+    )]);
+    client.withdraw_from_sub(&5, &f.token_a, &recipient, &100);
+    assert_eq!(client.sub_balance(&5, &f.token_a), 300);
+}
+
+#[test]
+fn test_transfer_sub_and_reallocate_sub_guards() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 10), &f.token_a, &500);
+
+    client.transfer_sub(&10, &20, &f.token_a, &150);
+    client.reallocate_sub(&20, &30, &f.token_a, &50);
+    assert_eq!(client.sub_balance(&10, &f.token_a), 350);
+    assert_eq!(client.sub_balance(&20, &f.token_a), 100);
+    assert_eq!(client.sub_balance(&30, &f.token_a), 50);
+    assert_eq!(client.total_allocated(&f.token_a), 500);
+    assert_eq!(TokenClient::new(&f.env, &f.token_a).balance(&f.vault), 500);
+
+    let fake_tok = f.env.register(DummyContract, ());
+    for res in [
+        client.try_transfer_sub(&10, &10, &f.token_a, &10),
+        client.try_reallocate_sub(&20, &20, &f.token_a, &10),
+    ] {
+        assert_eq!(res, Err(Ok(Error::SameSubAccount)));
+    }
+    for res in [
+        client.try_transfer_sub(&10, &20, &f.token_a, &0),
+        client.try_transfer_sub(&10, &20, &f.token_a, &-10),
+        client.try_reallocate_sub(&20, &30, &f.token_a, &0),
+        client.try_reallocate_sub(&20, &30, &f.token_a, &-10),
+    ] {
+        assert_eq!(res, Err(Ok(Error::InvalidAmount)));
+    }
+    for res in [
+        client.try_transfer_sub(&20, &30, &f.token_a, &101),
+        client.try_reallocate_sub(&30, &10, &f.token_a, &51),
+    ] {
+        assert_eq!(res, Err(Ok(Error::InsufficientSubBalance)));
+    }
+    for res in [
+        client.try_transfer_sub(&10, &20, &fake_tok, &1),
+        client.try_reallocate_sub(&10, &20, &fake_tok, &1),
+    ] {
+        assert_eq!(res, Err(Ok(Error::UnsupportedToken)));
+    }
+
+    // Operators cannot invoke transfer_sub or reallocate_sub
+    let (_, op_ed_pk) = gen_ed(50);
+    let (_, op_pq_pk) = gen_mldsa::<MlDsa44>(51);
+    let op_ed_id = client.set_operator(&OperatorScheme::Ed25519, &Bytes::from_slice(&f.env, &op_ed_pk));
+    let op_pq_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pq_pk));
+    for fn_name in ["transfer_sub", "reallocate_sub"] {
+        let ctx = vec![
+            &f.env,
+            Context::Contract(ContractContext {
+                contract: f.vault.clone(),
+                fn_name: Symbol::new(&f.env, fn_name),
+                args: vec![
+                    &f.env,
+                    10_u64.into_val(&f.env),
+                    20_u64.into_val(&f.env),
+                    f.token_a.into_val(&f.env),
+                    10_i128.into_val(&f.env),
+                ],
+            }),
+        ];
+        assert_eq!(
+            check_auth_direct(
+                &f.env,
+                &f.vault,
+                [0x11; 32],
+                VaultSignature::OperatorEd25519(op_ed_id.clone(), BytesN::from_array(&f.env, &[0u8; 64])),
+                ctx.clone()
+            ),
+            Err(Error::UnauthorizedContext)
+        );
+        assert_eq!(
+            check_auth_direct(
+                &f.env,
+                &f.vault,
+                [0x11; 32],
+                VaultSignature::OperatorMlDsa44(op_pq_id.clone(), Bytes::from_slice(&f.env, &[0u8; 2420])),
+                ctx
+            ),
+            Err(Error::UnauthorizedContext)
+        );
+    }
+}
+
+#[test]
+fn test_sweep_unallocated_surplus_bounds_and_self_target_guard() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let sac = TokenClient::new(&f.env, &f.token_a);
+    let customer = Address::generate(&f.env);
+    let recipient = Address::generate(&f.env);
+    let ext_to = MuxedAddress::from(recipient.clone());
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &1_000);
+
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_a, &300);
+    sac.transfer(&customer, MuxedAddress::new(f.vault.clone(), 1), &200);
+    assert_eq!(client.unallocated_balance(&f.token_a), 200);
+
+    assert_eq!(
+        client.try_sweep_unallocated(&f.token_a, &ext_to, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_sweep_unallocated(&f.token_a, &ext_to, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_sweep_unallocated(&f.token_a, &ext_to, &201),
+        Err(Ok(Error::InsolventPool))
+    );
+    assert_eq!(
+        client.try_sweep_unallocated(&f.token_a, MuxedAddress::new(f.vault.clone(), 2), &50),
+        Err(Ok(Error::SelfTransferNotAllowed))
+    );
+    let fake_tok = f.env.register(DummyContract, ());
+    assert_eq!(
+        client.try_sweep_unallocated(&fake_tok, &ext_to, &10),
+        Err(Ok(Error::UnsupportedToken))
+    );
+
+    client.sweep_unallocated(&f.token_a, &ext_to, &150);
+    assert_eq!(client.unallocated_balance(&f.token_a), 50);
+    assert_eq!(client.sub_balance(&1, &f.token_a), 300);
+    assert_eq!(sac.balance(&recipient), 150);
+
+    let (_, op_pq_pk) = gen_mldsa::<MlDsa44>(52);
+    let op_pq_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pq_pk));
+    let ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.vault.clone(),
+            fn_name: Symbol::new(&f.env, "sweep_unallocated"),
+            args: vec![
+                &f.env,
+                f.token_a.into_val(&f.env),
+                ext_to.into_val(&f.env),
+                50_i128.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x12; 32],
+            VaultSignature::OperatorMlDsa44(op_pq_id, Bytes::from_slice(&f.env, &[0u8; 2420])),
+            ctx
+        ),
+        Err(Error::UnauthorizedContext)
+    );
+}
+
+#[test]
+fn test_cold_rotation_matured_7d_execution_and_new_witness_auth() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+
+    let (cold2_sk, cold2_pk) = gen_mldsa::<MlDsa87>(44);
+    let cold2_hash = sha256_bytes(&f.env, &cold2_pk);
+    client.propose_cold_rotation(&cold2_hash);
+
+    f.env.ledger().with_mut(|li| li.timestamp += 604_799);
+    assert_eq!(
+        client.try_execute_cold_rotation(),
+        Err(Ok(Error::ColdRotationTimelocked))
+    );
+
+    f.env.ledger().with_mut(|li| li.timestamp += 1);
+    client.execute_cold_rotation();
+    assert_eq!(
+        client.try_execute_cold_rotation(),
+        Err(Ok(Error::ColdRotationNotPending))
+    );
+
+    // Old cold key fails hash check
+    let (_, new_pq_pk) = gen_mldsa::<MlDsa65>(45);
+    let new_pq_bytes = Bytes::from_slice(&f.env, &new_pq_pk);
+    let rec_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.vault.clone(),
+            fn_name: Symbol::new(&f.env, "execute_cold_recovery"),
+            args: vec![&f.env],
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x33; 32],
+            VaultSignature::ColdRecoveryWitness(
+                PqScheme::MlDsa87,
+                Bytes::from_slice(&f.env, &f.cold87_pk),
+                Bytes::from_slice(&f.env, &[0u8; 4627]),
+            ),
+            rec_ctx
+        ),
+        Err(Error::InvalidColdHash)
+    );
+
+    // Rotated cold2 authenticates real execute_cold_recovery
+    f.env.set_auths(&[]);
+    let inv_rec = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "execute_cold_recovery",
+        std::vec![
+            Option::<BytesN<32>>::None.into_val(&f.env),
+            PqScheme::MlDsa65.into_val(&f.env),
+            new_pq_bytes.clone().into_val(&f.env),
+            Option::<BytesN<32>>::None.into_val(&f.env),
+            true.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    f.env.set_auths(&[sign_cold_witness_entry(
+        &f.env,
+        &f.vault,
+        &cold2_sk,
+        &cold2_pk,
+        &inv_rec,
+        88,
+        CTX_COLD_RECOVERY,
+    )]);
+    client.execute_cold_recovery(&None, &PqScheme::MlDsa65, &new_pq_bytes, &None, &true);
+    assert_eq!(client.signer_epoch(), 1);
+    assert!(client.pq_only_mode());
+}
+
+#[test]
+fn test_cold_recovery_witness_activate_pq_lockdown_and_adversarial_guards() {
+    let f = setup();
+    let client = Mux204Client::new(&f.env, &f.vault);
+
+    let lock_c = Context::Contract(ContractContext {
+        contract: f.vault.clone(),
+        fn_name: Symbol::new(&f.env, "activate_pq_only_mode"),
+        args: vec![&f.env],
+    });
+    let two_ctx = vec![&f.env, lock_c.clone(), lock_c];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x21; 32],
+            VaultSignature::ColdRecoveryWitness(
+                PqScheme::MlDsa87,
+                Bytes::from_slice(&f.env, &f.cold87_pk),
+                Bytes::from_slice(&f.env, &[0u8; 4627]),
+            ),
+            two_ctx
+        ),
+        Err(Error::UnauthorizedContext)
+    );
+
+    let (_, other_cold_pk) = gen_mldsa::<MlDsa87>(46);
+    let one_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.vault.clone(),
+            fn_name: Symbol::new(&f.env, "activate_pq_only_mode"),
+            args: vec![&f.env],
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x21; 32],
+            VaultSignature::ColdRecoveryWitness(
+                PqScheme::MlDsa87,
+                Bytes::from_slice(&f.env, &other_cold_pk),
+                Bytes::from_slice(&f.env, &[0u8; 4627]),
+            ),
+            one_ctx.clone()
+        ),
+        Err(Error::InvalidColdHash)
+    );
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x21; 32],
+            VaultSignature::ColdRecoveryWitness(
+                PqScheme::MlDsa87,
+                Bytes::from_slice(&f.env, &[9u8; 32]),
+                Bytes::from_slice(&f.env, &[0u8; 4627]),
+            ),
+            one_ctx.clone()
+        ),
+        Err(Error::InvalidKeyLength)
+    );
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x21; 32],
+            VaultSignature::ColdRecoveryWitness(
+                PqScheme::MlDsa87,
+                Bytes::from_slice(&f.env, &f.cold87_pk),
+                Bytes::from_slice(&f.env, &[0u8; 10]),
+            ),
+            one_ctx
+        ),
+        Err(Error::InvalidSigLength)
+    );
+
+    // Wrong FIPS 204 context rejected cleanly
+    let lock_inv =
+        make_contract_invocation(&f.env, &f.vault, "activate_pq_only_mode", std::vec![], std::vec![]);
+    f.env.set_auths(&[sign_cold_witness_entry(
+        &f.env,
+        &f.vault,
+        &f.cold87_sk,
+        &f.cold87_pk,
+        &lock_inv,
+        1,
+        CTX_SOVEREIGN,
+    )]);
+    assert!(client.try_activate_pq_only_mode().is_err());
+    assert!(!client.pq_only_mode());
+
+    // Authentic witness activates Q-Day lockdown
+    f.env.set_auths(&[sign_cold_witness_entry(
+        &f.env,
+        &f.vault,
+        &f.cold87_sk,
+        &f.cold87_pk,
+        &lock_inv,
+        2,
+        CTX_COLD_RECOVERY,
+    )]);
+    client.activate_pq_only_mode();
+    assert!(client.pq_only_mode());
+
+    // Pre-lockdown recovery guards on fresh fixture
+    let f2 = setup();
+    f2.env.mock_all_auths();
+    let c2 = Mux204Client::new(&f2.env, &f2.vault);
+    let (_, fresh_pq_pk) = gen_mldsa::<MlDsa65>(47);
+    let fresh_pq = Bytes::from_slice(&f2.env, &fresh_pq_pk);
+    assert_eq!(
+        c2.try_execute_cold_recovery(&None, &PqScheme::MlDsa65, &fresh_pq, &None, &false),
+        Err(Ok(Error::SovereignRequired))
+    );
+    assert_eq!(
+        c2.try_execute_cold_recovery(
+            &Some(BytesN::from_array(&f2.env, &[0u8; 32])),
+            &PqScheme::MlDsa65,
+            &fresh_pq,
+            &None,
+            &false
+        ),
+        Err(Ok(Error::ZeroKeyOrHashNotAllowed))
+    );
+    assert_eq!(
+        c2.try_execute_cold_recovery(
+            &Some(BytesN::from_array(&f2.env, &[5u8; 32])),
+            &PqScheme::MlDsa65,
+            &fresh_pq,
+            &Some(BytesN::from_array(&f2.env, &[0u8; 32])),
+            &false
+        ),
+        Err(Ok(Error::ZeroKeyOrHashNotAllowed))
+    );
+}
+
+#[test]
+fn test_operator_expiration_scheme_mismatch_and_self_transfer_in_check_auth() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = MuxedAddress::from(Address::generate(&f.env));
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_a, &500);
+
+    let (_, op_ed_pk) = gen_ed(61);
+    let (op_pq_sk, op_pq_pk) = gen_mldsa::<MlDsa44>(62);
+    let op_ed_id = client.set_operator(&OperatorScheme::Ed25519, &Bytes::from_slice(&f.env, &op_ed_pk));
+    let op_pq_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pq_pk));
+    let valid_until = 1_765_728_000_u64 + 500;
+
+    assert_eq!(
+        client.try_set_operator_policy(&op_pq_id, &f.token_a, &-1, &100, &valid_until),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_set_operator_policy(&op_pq_id, &f.token_a, &10, &-1, &valid_until),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_set_operator_policy(
+            &sha256_bytes(&f.env, b"unknown-op"),
+            &f.token_a,
+            &10,
+            &100,
+            &valid_until
+        ),
+        Err(Ok(Error::InvalidSigner))
+    );
+
+    client.set_operator_policy(&op_pq_id, &f.token_a, &50, &200, &valid_until);
+    client.set_operator_policy(&op_ed_id, &f.token_a, &50, &200, &valid_until);
+
+    let ext_ctx = vec![&f.env, withdraw_context(&f.env, &f.vault, 1, &f.token_a, &recipient, 10)];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x15; 32],
+            VaultSignature::OperatorMlDsa44(op_ed_id, Bytes::from_slice(&f.env, &[0u8; 2420])),
+            ext_ctx.clone()
+        ),
+        Err(Error::InvalidSigner)
+    );
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x15; 32],
+            VaultSignature::OperatorEd25519(op_pq_id.clone(), BytesN::from_array(&f.env, &[0u8; 64])),
+            ext_ctx.clone()
+        ),
+        Err(Error::InvalidSigner)
+    );
+
+    let self_to = MuxedAddress::new(f.vault.clone(), 5);
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x15; 32],
+            VaultSignature::OperatorMlDsa44(op_pq_id.clone(), Bytes::from_slice(&f.env, &[0u8; 2420])),
+            vec![&f.env, withdraw_context(&f.env, &f.vault, 1, &f.token_a, &self_to, 10)]
+        ),
+        Err(Error::SelfTransferNotAllowed)
+    );
+    assert_eq!(client.operator_spent(&op_pq_id, &f.token_a).spent, 0);
+
+    // At timestamp == valid_until withdrawal still succeeds; at valid_until + 1 fails OperatorExpired
+    f.env.ledger().with_mut(|li| {
+        li.timestamp = valid_until;
+        li.sequence_number += 1;
+    });
+    f.env.set_auths(&[]);
+    let inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "withdraw_from_sub",
+        std::vec![
+            1_u64.into_val(&f.env),
+            f.token_a.into_val(&f.env),
+            recipient.clone().into_val(&f.env),
+            25_i128.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    let p_ok = compute_auth_payload(&f.env, &f.vault, &inv, 1, f.env.ledger().sequence() + 100);
+    let sig_ok = op_pq_sk
+        .expanded_key()
+        .sign_deterministic(&p_ok, CTX_OPERATOR)
+        .unwrap()
+        .encode()
+        .to_vec();
+    f.env.set_auths(&[build_signed_auth_entry(
+        &f.env,
+        &f.vault,
+        inv,
+        1,
+        VaultSignature::OperatorMlDsa44(op_pq_id.clone(), Bytes::from_slice(&f.env, &sig_ok)),
+    )]);
+    client.withdraw_from_sub(&1, &f.token_a, &recipient, &25);
+
+    f.env.ledger().with_mut(|li| {
+        li.timestamp = valid_until + 1;
+        li.sequence_number += 1;
+    });
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x16; 32],
+            VaultSignature::OperatorMlDsa44(op_pq_id, Bytes::from_slice(&f.env, &[0u8; 2420])),
+            ext_ctx
+        ),
+        Err(Error::OperatorExpired)
+    );
+}
+
+#[test]
+fn test_operator_mldsa44_domain_separation_and_independent_multi_asset_caps() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = MuxedAddress::from(Address::generate(&f.env));
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+    StellarAssetClient::new(&f.env, &f.token_b).mint(&customer, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_a, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_b, &500);
+
+    let (op_sk, op_pk) = gen_mldsa::<MlDsa44>(65);
+    let op_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pk));
+    let valid_until = 1_765_728_000_u64 + 300_000;
+    client.set_operator_policy(&op_id, &f.token_a, &50, &80, &valid_until);
+    client.set_operator_policy(&op_id, &f.token_b, &100, &150, &valid_until);
+
+    let mut nonce = 1_i64;
+    let exec_op = |tok: &Address, amt: i128, ctx: &[u8], n: i64| {
+        let inv = make_contract_invocation(
+            &f.env,
+            &f.vault,
+            "withdraw_from_sub",
+            std::vec![
+                1_u64.into_val(&f.env),
+                tok.into_val(&f.env),
+                recipient.clone().into_val(&f.env),
+                amt.into_val(&f.env),
+            ],
+            std::vec![],
+        );
+        let p = compute_auth_payload(&f.env, &f.vault, &inv, n, f.env.ledger().sequence() + 100);
+        let sig = op_sk
+            .expanded_key()
+            .sign_deterministic(&p, ctx)
+            .unwrap()
+            .encode()
+            .to_vec();
+        f.env.set_auths(&[build_signed_auth_entry(
+            &f.env,
+            &f.vault,
+            inv,
+            n,
+            VaultSignature::OperatorMlDsa44(op_id.clone(), Bytes::from_slice(&f.env, &sig)),
+        )]);
+    };
+
+    f.env.set_auths(&[]);
+    exec_op(&f.token_a, 50, CTX_OPERATOR, nonce);
+    nonce += 1;
+    client.withdraw_from_sub(&1, &f.token_a, &recipient, &50);
+
+    f.env.ledger().with_mut(|li| li.sequence_number += 1);
+    exec_op(&f.token_a, 30, CTX_OPERATOR, nonce);
+    nonce += 1;
+    client.withdraw_from_sub(&1, &f.token_a, &recipient, &30);
+    assert_eq!(client.operator_spent(&op_id, &f.token_a).spent, 80);
+
+    f.env.ledger().with_mut(|li| li.sequence_number += 1);
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x17; 32],
+            VaultSignature::OperatorMlDsa44(op_id.clone(), Bytes::from_slice(&f.env, &[0u8; 2420])),
+            vec![&f.env, withdraw_context(&f.env, &f.vault, 1, &f.token_a, &recipient, 1)]
+        ),
+        Err(Error::DailyCapExceeded)
+    );
+
+    // Token B cap is completely isolated
+    exec_op(&f.token_b, 100, CTX_OPERATOR, nonce);
+    nonce += 1;
+    client.withdraw_from_sub(&1, &f.token_b, &recipient, &100);
+    assert_eq!(client.operator_spent(&op_id, &f.token_b).spent, 100);
+
+    // Wrong domain context fails cleanly without mutating Token B spend window
+    f.env.ledger().with_mut(|li| li.sequence_number += 1);
+    exec_op(&f.token_b, 10, CTX_SOVEREIGN, nonce);
+    nonce += 1;
+    assert!(client.try_withdraw_from_sub(&1, &f.token_b, &recipient, &10).is_err());
+    assert_eq!(client.operator_spent(&op_id, &f.token_b).spent, 100);
+
+    // Advancing 24h resets Token A daily window
+    f.env.ledger().with_mut(|li| {
+        li.timestamp += 86_400;
+        li.sequence_number += 1;
+    });
+    exec_op(&f.token_a, 50, CTX_OPERATOR, nonce);
+    client.withdraw_from_sub(&1, &f.token_a, &recipient, &50);
+    assert_eq!(client.sub_balance(&1, &f.token_a), 370);
+}
+
+#[test]
+fn test_check_auth_blocks_empty_create_contract_and_external_approve_contexts() {
+    let f = setup();
+    let sig = dummy_hybrid_sig(&f.env, &f);
+
+    // Empty contexts
+    assert_eq!(
+        check_auth_direct(&f.env, &f.vault, [0x01; 32], sig.clone(), vec![&f.env]),
+        Err(Error::UnauthorizedContext)
+    );
+
+    // CreateContractHostFn context
+    let create_ctx = vec![
+        &f.env,
+        Context::CreateContractHostFn(CreateContractHostFnContext {
+            executable: ContractExecutable::Wasm(sha256_bytes(&f.env, b"wasm")),
+            salt: BytesN::from_array(&f.env, &[1u8; 32]),
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(&f.env, &f.vault, [0x02; 32], sig.clone(), create_ctx),
+        Err(Error::DirectExternalCallForbidden)
+    );
+
+    // External DummyContract::ping
+    let dummy = f.env.register(DummyContract, ());
+    let dummy_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: dummy,
+            fn_name: Symbol::new(&f.env, "ping"),
+            args: vec![&f.env, f.vault.clone().into_val(&f.env)],
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(&f.env, &f.vault, [0x03; 32], sig.clone(), dummy_ctx),
+        Err(Error::DirectExternalCallForbidden)
+    );
+
+    // External SAC.approve
+    let attacker = Address::generate(&f.env);
+    let approve_ctx = vec![
+        &f.env,
+        Context::Contract(ContractContext {
+            contract: f.token_a.clone(),
+            fn_name: Symbol::new(&f.env, "approve"),
+            args: vec![
+                &f.env,
+                f.vault.clone().into_val(&f.env),
+                attacker.into_val(&f.env),
+                100_i128.into_val(&f.env),
+                9_999_u32.into_val(&f.env),
+            ],
+        }),
+    ];
+    assert_eq!(
+        check_auth_direct(&f.env, &f.vault, [0x04; 32], sig.clone(), approve_ctx),
+        Err(Error::DirectExternalCallForbidden)
+    );
+
+    // Non-sovereign self-contract entrypoints blocked
+    for fn_name in ["deposit_muxed", "nonexistent_fn"] {
+        let bad_self = vec![
+            &f.env,
+            Context::Contract(ContractContext {
+                contract: f.vault.clone(),
+                fn_name: Symbol::new(&f.env, fn_name),
+                args: vec![&f.env],
+            }),
+        ];
+        assert_eq!(
+            check_auth_direct(&f.env, &f.vault, [0x05; 32], sig.clone(), bad_self),
+            Err(Error::UnauthorizedContext)
+        );
+    }
+}
+
+#[test]
+fn test_check_auth_rejects_bad_lengths_and_wrong_domain_contexts_post_lockdown() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = MuxedAddress::from(Address::generate(&f.env));
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 1), &f.token_a, &500);
+
+    let (_, op_pq_pk) = gen_mldsa::<MlDsa44>(68);
+    let op_pq_id = client.set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &op_pq_pk));
+    client.set_operator_policy(&op_pq_id, &f.token_a, &50, &100, &(1_765_728_000 + 10_000));
+
+    // Invalid key lengths in setters
+    assert_eq!(
+        client.try_add_sovereign_pq(&PqScheme::MlDsa44, &Bytes::from_slice(&f.env, &[1u8; 32])),
+        Err(Ok(Error::InvalidKeyLength))
+    );
+    assert_eq!(
+        client.try_add_sovereign_pq(&PqScheme::MlDsa65, &Bytes::from_slice(&f.env, &[1u8; 1312])),
+        Err(Ok(Error::InvalidKeyLength))
+    );
+    assert_eq!(
+        client.try_add_sovereign_pq(&PqScheme::MlDsa87, &Bytes::from_slice(&f.env, &[1u8; 1952])),
+        Err(Ok(Error::InvalidKeyLength))
+    );
+    assert_eq!(
+        client.try_set_operator(&OperatorScheme::MlDsa44, &Bytes::from_slice(&f.env, &[1u8; 32])),
+        Err(Ok(Error::InvalidKeyLength))
+    );
+
+    client.activate_pq_only_mode();
+
+    let w_ctx = vec![&f.env, withdraw_context(&f.env, &f.vault, 1, &f.token_a, &recipient, 10)];
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x31; 32],
+            dummy_hybrid_sig(&f.env, &f),
+            w_ctx.clone()
+        ),
+        Err(Error::PqOnlyModeActive)
+    );
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x31; 32],
+            VaultSignature::SovereignMlDsa(f.pq65_hash.clone(), Bytes::from_slice(&f.env, &[0u8; 100])),
+            w_ctx.clone()
+        ),
+        Err(Error::InvalidSigLength)
+    );
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            [0x31; 32],
+            VaultSignature::OperatorMlDsa44(op_pq_id, Bytes::from_slice(&f.env, &[0u8; 100])),
+            w_ctx
+        ),
+        Err(Error::InvalidSigLength)
+    );
+
+    // Wrong FIPS 204 domain contexts on SovereignMlDsa rejected cleanly
+    f.env.set_auths(&[]);
+    let inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "withdraw_from_sub",
+        std::vec![
+            1_u64.into_val(&f.env),
+            f.token_a.into_val(&f.env),
+            recipient.clone().into_val(&f.env),
+            10_i128.into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    for wrong_ctx in [CTX_OPERATOR, CTX_COLD_RECOVERY] {
+        f.env.set_auths(&[sign_sovereign_pq_entry(
+            &f.env,
+            &f.vault,
+            &f.pq65_sk,
+            &f.pq65_hash,
+            &inv,
+            10,
+            wrong_ctx,
+        )]);
+        assert!(client.try_withdraw_from_sub(&1, &f.token_a, &recipient, &10).is_err());
+    }
+}
+
+#[test]
+fn test_post_lockdown_sovereign_pq_reconcile_and_attribute_input_guards() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &500);
+
+    let ref_h = sha256_bytes(&f.env, b"attr-guard");
+    assert_eq!(
+        client.try_attribute_unallocated(&f.token_a, &77, &0, &ref_h),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_attribute_unallocated(&f.token_a, &77, &-5, &ref_h),
+        Err(Ok(Error::InvalidAmount))
+    );
+    let fake_tok = f.env.register(DummyContract, ());
+    assert_eq!(
+        client.try_attribute_unallocated(&fake_tok, &77, &10, &ref_h),
+        Err(Ok(Error::UnsupportedToken))
+    );
+
+    client.activate_pq_only_mode();
+    client.set_reconciler(&None);
+    TokenClient::new(&f.env, &f.token_a).transfer(&customer, MuxedAddress::new(f.vault.clone(), 77), &250);
+
+    // Clear mock_all_auths and reconcile using SovereignMlDsa(MlDsa65)
+    f.env.set_auths(&[]);
+    let attr_inv = make_contract_invocation(
+        &f.env,
+        &f.vault,
+        "attribute_unallocated",
+        std::vec![
+            f.token_a.into_val(&f.env),
+            77_u64.into_val(&f.env),
+            250_i128.into_val(&f.env),
+            ref_h.clone().into_val(&f.env),
+        ],
+        std::vec![],
+    );
+    f.env.set_auths(&[sign_sovereign_pq_entry(
+        &f.env,
+        &f.vault,
+        &f.pq65_sk,
+        &f.pq65_hash,
+        &attr_inv,
+        1,
+        CTX_SOVEREIGN,
+    )]);
+    client.attribute_unallocated(&f.token_a, &77, &250, &ref_h);
+    assert_eq!(client.sub_balance(&77, &f.token_a), 250);
+    assert_eq!(client.unallocated_balance(&f.token_a), 0);
+}
+
+#[test]
+fn test_withdraw_and_clawback_boundary_guards() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+    let customer = Address::generate(&f.env);
+    let recipient = MuxedAddress::from(Address::generate(&f.env));
+    StellarAssetClient::new(&f.env, &f.token_a).mint(&customer, &100);
+    client.deposit_muxed(&customer, MuxedAddress::new(f.vault.clone(), 10), &f.token_a, &100);
+
+    let fake_tok = f.env.register(DummyContract, ());
+    assert_eq!(
+        client.try_withdraw_from_sub(&10, &f.token_a, &recipient, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_withdraw_from_sub(&10, &f.token_a, &recipient, &-1),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_withdraw_from_sub(&10, &f.token_a, &recipient, &101),
+        Err(Ok(Error::InsufficientSubBalance))
+    );
+    assert_eq!(
+        client.try_withdraw_from_sub(&10, &fake_tok, &recipient, &1),
+        Err(Ok(Error::UnsupportedToken))
+    );
+
+    StellarAssetClient::new(&f.env, &f.token_a).clawback(&f.vault, &80);
+    client.transfer_sub(&10, &20, &f.token_a, &40);
+
+    assert_eq!(
+        client.try_reconcile_clawback(&f.token_a, &20, &0),
+        Err(Ok(Error::InvalidAmount))
+    );
+    assert_eq!(
+        client.try_reconcile_clawback(&fake_tok, &20, &1),
+        Err(Ok(Error::UnsupportedToken))
+    );
+    // 50 <= deficit (80) but exceeds sub #20 balance (40)
+    assert_eq!(
+        client.try_reconcile_clawback(&f.token_a, &20, &50),
+        Err(Ok(Error::InsufficientSubBalance))
+    );
+
+    client.reconcile_clawback(&f.token_a, &20, &40);
+    client.reconcile_clawback(&f.token_a, &10, &40);
+    assert_eq!(client.total_allocated(&f.token_a), 20);
+    assert_eq!(TokenClient::new(&f.env, &f.token_a).balance(&f.vault), 20);
+}
+
+#[test]
+fn test_upgrades_frozen_clears_pending_upgrade_and_blocks_execute() {
+    let f = setup();
+    f.env.mock_all_auths();
+    let client = Mux204Client::new(&f.env, &f.vault);
+
+    let candidate_hash = sha256_bytes(&f.env, b"candidate-wasm");
+    client.propose_upgrade(&candidate_hash);
+    f.env.ledger().with_mut(|li| li.timestamp += 604_800);
+    client.freeze_upgrades();
+
+    assert!(client.upgrades_frozen());
+    f.env.as_contract(&f.vault, || {
+        assert!(!f.env.storage().instance().has(&DataKey::PendingUpgrade));
+    });
+    assert_eq!(
+        client.try_execute_upgrade(),
+        Err(Ok(Error::UpgradesFrozen))
+    );
+    assert_eq!(
+        client.try_propose_upgrade(&sha256_bytes(&f.env, b"new-wasm")),
+        Err(Ok(Error::UpgradesFrozen))
+    );
+}
+
+#[test]
+fn test_xdr_all_40_error_discriminants_and_batch_sovereign_multi_context() {
+    let env = Env::default();
+    let expected_errors: [(Error, u32); 40] = [
+        (Error::AlreadyInitialized, 1),
+        (Error::NotInitialized, 2),
+        (Error::UnauthorizedContext, 3),
+        (Error::DirectExternalCallForbidden, 4),
+        (Error::MultiContextForbiddenForOperator, 5),
+        (Error::InvalidSigner, 6),
+        (Error::InvalidSignature, 7),
+        (Error::PqOnlyModeActive, 8),
+        (Error::HybridRequired, 9),
+        (Error::SovereignRequired, 10),
+        (Error::OperatorExpired, 11),
+        (Error::OperatorTokenNotAllowed, 12),
+        (Error::PerTxCapExceeded, 13),
+        (Error::DailyCapExceeded, 14),
+        (Error::InvalidAmount, 15),
+        (Error::InvalidDeposit, 16),
+        (Error::InvalidMuxTarget, 17),
+        (Error::MissingMuxId, 18),
+        (Error::UnsupportedToken, 19),
+        (Error::FeeOnTransferNotSupported, 20),
+        (Error::InsufficientSubBalance, 21),
+        (Error::InsolventPool, 22),
+        (Error::SelfTransferNotAllowed, 23),
+        (Error::AlreadyAttributed, 24),
+        (Error::ColdRotationNotPending, 25),
+        (Error::ColdRotationTimelocked, 26),
+        (Error::CannotRemoveLastSovereign, 27),
+        (Error::InvalidKeyLength, 28),
+        (Error::InvalidSigLength, 29),
+        (Error::InvalidContextLength, 30),
+        (Error::InvalidColdHash, 31),
+        (Error::Overflow, 32),
+        (Error::InvalidClawbackReconcile, 33),
+        (Error::ReconcilerBlockedInPqMode, 34),
+        (Error::SameSubAccount, 35),
+        (Error::UpgradeNotPending, 36),
+        (Error::UpgradeTimelocked, 37),
+        (Error::UpgradesFrozen, 38),
+        (Error::ZeroKeyOrHashNotAllowed, 39),
+        (Error::InvalidCapRange, 40),
+    ];
+    for (err, code) in expected_errors {
+        let val: Val = err.into_val(&env);
+        let sc = ScVal::try_from_val(&env, &val).unwrap();
+        assert_eq!(sc, ScVal::Error(ScError::Contract(code)));
+    }
+
+    for (scheme, idx) in [(PqScheme::MlDsa44, 0_u32), (PqScheme::MlDsa65, 1), (PqScheme::MlDsa87, 2)] {
+        let v_scheme: Val = scheme.into_val(&env);
+        let sc = ScVal::try_from_val(&env, &v_scheme).unwrap();
+        assert_eq!(sc, ScVal::U32(idx));
+    }
+
+    let b32 = BytesN::from_array(&env, &[0x11u8; 32]);
+    let b64 = BytesN::from_array(&env, &[0x22u8; 64]);
+    let b_var = Bytes::from_slice(&env, &[0x33u8; 8]);
+    let variants = [
+        (VaultSignature::OperatorEd25519(b32.clone(), b64.clone()), "OperatorEd25519", 3_usize),
+        (VaultSignature::OperatorMlDsa44(b32.clone(), b_var.clone()), "OperatorMlDsa44", 3),
+        (VaultSignature::SovereignMlDsa(b32.clone(), b_var.clone()), "SovereignMlDsa", 3),
+        (VaultSignature::Hybrid(b32.clone(), b64, b32, b_var.clone()), "Hybrid", 5),
+        (VaultSignature::ColdRecoveryWitness(PqScheme::MlDsa87, b_var.clone(), b_var), "ColdRecoveryWitness", 4),
+    ];
+    for (vsig, sym, len) in variants {
+        let v_sig: Val = vsig.into_val(&env);
+        let sc = ScVal::try_from_val(&env, &v_sig).unwrap();
+        match sc {
+            ScVal::Vec(Some(v)) => {
+                assert_eq!(v.len(), len);
+                assert_eq!(v[0], ScVal::Symbol(ScSymbol(StringM::try_from(sym).unwrap())));
+            }
+            other => panic!("unexpected VaultSignature ScVal: {:?}", other),
+        }
+    }
+
+    // Batch sovereign multi-context allowed for Hybrid + SovereignMlDsa, rejected for OperatorMlDsa44
+    let f = setup();
+    let ext = MuxedAddress::from(Address::generate(&f.env));
+    let two_ctx = vec![
+        &f.env,
+        withdraw_context(&f.env, &f.vault, 1, &f.token_a, &ext, 10),
+        withdraw_context(&f.env, &f.vault, 2, &f.token_a, &ext, 20),
+    ];
+    let raw = [0x99u8; 32];
+    let digest = direct_digest(&f.env, &raw);
+    let ed_sig = f.ed_sk.sign(&digest).to_bytes();
+    let pq_sig = f
+        .pq65_sk
+        .expanded_key()
+        .sign_deterministic(&digest, CTX_SOVEREIGN)
+        .unwrap()
+        .encode()
+        .to_vec();
+    let hybrid_sig = VaultSignature::Hybrid(
+        BytesN::from_array(&f.env, &f.ed_pk),
+        BytesN::from_array(&f.env, &ed_sig),
+        f.pq65_hash.clone(),
+        Bytes::from_slice(&f.env, &pq_sig),
+    );
+    assert_eq!(
+        check_auth_direct(&f.env, &f.vault, raw, hybrid_sig, two_ctx.clone()),
+        Ok(())
+    );
+
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            raw,
+            VaultSignature::OperatorMlDsa44(
+                sha256_bytes(&f.env, b"op"),
+                Bytes::from_slice(&f.env, &[0u8; 2420])
+            ),
+            two_ctx.clone()
+        ),
+        Err(Error::MultiContextForbiddenForOperator)
+    );
+
+    f.env.mock_all_auths();
+    Mux204Client::new(&f.env, &f.vault).activate_pq_only_mode();
+    assert_eq!(
+        check_auth_direct(
+            &f.env,
+            &f.vault,
+            raw,
+            VaultSignature::SovereignMlDsa(f.pq65_hash.clone(), Bytes::from_slice(&f.env, &pq_sig)),
+            two_ctx
+        ),
+        Ok(())
+    );
 }

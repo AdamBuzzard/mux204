@@ -76,6 +76,9 @@ jobs:
       - name: Run @mux204/sdk unit tests
         run: npm run test:sdk
 
+      - name: Type-check @mux204/sdk ESM declarations
+        run: npm run typecheck:sdk
+
       - name: Build Q-Day Treasury Terminal web bundle
         run: npm run build:web
 

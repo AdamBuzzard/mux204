@@ -1,0 +1,68 @@
+name: Release & SLSA Provenance
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-attest:
+    name: Build, Verify & Attest mux204.wasm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.93.0"
+          targets: wasm32v1-none
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install verified Stellar CLI v30.0.1
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.0.1/stellar-cli-30.0.1-x86_64-unknown-linux-gnu.tar.gz -o /tmp/stellar-cli.tar.gz
+          echo "48c70074020e09af0a3ebbd2bf62d53c9aec47935e49a112d3cd90fb4e37658f  /tmp/stellar-cli.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/stellar-bin
+          tar -xzf /tmp/stellar-cli.tar.gz -C /tmp/stellar-bin
+          BIN=$(find /tmp/stellar-bin -type f -name stellar | head -n 1)
+          sudo install -m 0755 "$BIN" /usr/local/bin/stellar
+          stellar --version
+
+      - name: Build Protocol 30 wasm32v1-none contract
+        run: stellar contract build --package mux204 --meta source_repo=github:AdamBuzzard/mux204
+
+      - name: Verify binary size limit & generate SHA256SUMS
+        run: |
+          WASM_PATH="target/wasm32v1-none/release/mux204.wasm"
+          test -f "$WASM_PATH"
+          SIZE=$(wc -c < "$WASM_PATH")
+          echo "mux204.wasm bytes: $SIZE"
+          test "$SIZE" -lt 131072
+          sha256sum "$WASM_PATH" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest WASM build provenance (SLSA)
+        if: ${{ github.event.repository.private == false }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/wasm32v1-none/release/mux204.wasm
+
+      - name: Publish GitHub Release with WASM & checksums
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && github.event.repository.private == false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --title "mux204 $GITHUB_REF_NAME" \
+            target/wasm32v1-none/release/mux204.wasm \
+            SHA256SUMS.txt

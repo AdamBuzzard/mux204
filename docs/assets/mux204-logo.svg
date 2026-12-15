@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#09090b" />
+  <rect x="24" y="24" width="464" height="464" rx="28" fill="#111114" stroke="#27272a" stroke-width="2" />
+
+  <!-- Corner HSM registration ticks -->
+  <path d="M44 64 V44 H64 M448 44 H468 V64 M44 448 V468 H64 M468 448 V468 H448" fill="none" stroke="#3f3f46" stroke-width="2" />
+
+  <!-- Subtle 3x3 lattice nodes in top-right -->
+  <g fill="#27272a">
+    <circle cx="404" cy="74" r="3" />
+    <circle cx="422" cy="74" r="3" />
+    <circle cx="440" cy="74" r="3" fill="#10b981" />
+    <circle cx="404" cy="92" r="3" />
+    <circle cx="422" cy="92" r="3" fill="#10b981" />
+    <circle cx="440" cy="92" r="3" />
+    <circle cx="404" cy="110" r="3" fill="#10b981" />
+    <circle cx="422" cy="110" r="3" />
+    <circle cx="440" cy="110" r="3" />
+  </g>
+
+  <!-- Three inbound virtual lines converging into geometric W multiplexing mark -->
+  <line x1="128" y1="88" x2="128" y2="114" stroke="#10b981" stroke-width="4" stroke-linecap="round" />
+  <line x1="256" y1="88" x2="256" y2="132" stroke="#10b981" stroke-width="4" stroke-linecap="round" />
+  <line x1="384" y1="88" x2="384" y2="114" stroke="#10b981" stroke-width="4" stroke-linecap="round" />
+
+  <!-- Geometric W mux mark -->
+  <path d="M128 134 L174 260 L256 168 L338 260 L384 134" fill="none" stroke="#f4f4f5" stroke-width="22" stroke-linecap="square" stroke-linejoin="miter" />
+
+  <!-- Horizontal vault convergence bar & emerald settlement node -->
+  <line x1="128" y1="296" x2="384" y2="296" stroke="#3f3f46" stroke-width="3" />
+  <rect x="246" y="286" width="20" height="20" rx="4" fill="#10b981" />
+
+  <!-- Wordmark -->
+  <text x="256" y="382" text-anchor="middle" fill="#f4f4f5" font-family="DejaVu Sans Mono" font-size="68" font-weight="bold">mux204</text>
+  <text x="256" y="426" text-anchor="middle" fill="#34d399" font-family="DejaVu Sans Mono" font-size="22" font-weight="bold">FIPS 204 • CAP-0084</text>
+</svg>

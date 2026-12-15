@@ -9,12 +9,14 @@
   "scripts": {
     "spike:testnet": "node scripts/testnet-spike.mjs",
     "test:sdk": "node --test packages/sdk/test/*.test.mjs",
+    "typecheck:sdk": "tsc --noEmit -p packages/sdk/tsconfig.typecheck.json",
     "dev:web": "npm --workspace @mux204/web run dev",
     "build:web": "npm --workspace @mux204/web run build",
     "sync:wasm": "cp target/wasm32v1-none/release/mux204.wasm apps/web/public/mux204.wasm",
     "verify:proofs": "node scripts/verify-proofs.mjs"
   },
   "devDependencies": {
-    "@stellar/stellar-sdk": "^17.5.0"
+    "@stellar/stellar-sdk": "^17.5.0",
+    "typescript": "^5.9.3"
   }
 }

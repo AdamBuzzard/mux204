@@ -20,6 +20,7 @@ git clone https://github.com/AdamBuzzard/mux204.git && cd mux204
 npm install                 # Requires Node.js >= 22.12 (only Node is needed below unless rebuilding WASM)
 npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & 13 txs (deploy + 12 proofs)
 npm run test:sdk            # Runs offline @mux204/sdk + FIPS 204 cross-test unit suite
+npm run typecheck:sdk       # Checks strict NodeNext TypeScript definitions against @mux204/sdk
 cargo test --workspace      # Optional: runs Rust contract unit + proptest invariant suite (Rust 1.93.0)
 npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Terminal (http://localhost:4173)
 ```
@@ -50,6 +51,16 @@ const prepared = await prepareAndSignPqTransaction({
     encodeSovereignMlDsaSig(pqPkHash, signMlDsa("MlDsa65", hash32, pqSecretKey, CTX_SOVEREIGN)),
 });
 ```
+
+### Adopt Modularly
+
+Every primitive in `mux204` is independently reusable across Protocol 30 teams:
+
+| Component | Standalone Capability | Target Builders |
+| --- | --- | --- |
+| [`crates/mux204-verifier`](crates/mux204-verifier) | `#![no_std]` FIPS 204 `ML-DSA` host verification, `Hybrid AND` combinator, and `CAP-0088-safe` rate-cap math | Custom Soroban wallets, multisigs, and DAO vaults |
+| [`packages/sdk`](packages/sdk) | `@mux204/sdk` two-pass enforcing simulation, `DiagnosticEvent` XDR unwrapper, `W...` StrKey + `CAP-0067`/`88` helpers, and Draft SEP-43 `submitOperations` | Anchors, indexers, and Stellar Wallets Kit integrators |
+| [`docs/adr/`](docs/adr) & [`SECURITY.md`](SECURITY.md) | 1-tx Q-Day Lockdown, `81x` hash-compressed cold recovery, `O(1)` epoch/gen wipes, and adaptive `max_ttl()` patterns | Protocol 30 security engineers and institutional auditors |
 
 ---
 

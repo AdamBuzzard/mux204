@@ -378,8 +378,8 @@ async function main() {
     feeChargedStroops: Number(p2Res.result.resultXdr.feeCharged),
   };
 
-  // ── Proof 3: [CRIT-02] Direct external SAC.transfer(vault, recipient) REJECTED in Pass 2 enforce
-  console.log("3. Proof 3: [CRIT-02] Direct external SAC.transfer(vault, external) rejected in enforce...");
+  // ── Proof 3: Direct external SAC.transfer(vault, recipient) REJECTED in Pass 2 enforce
+  console.log("3. Proof 3: Direct external SAC.transfer(vault, external) rejected in enforce...");
   await assert.rejects(
     () =>
       invokeWithVaultAuth(server, {

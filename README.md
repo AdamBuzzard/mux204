@@ -2,7 +2,7 @@
 
 **Stellar Protocol 30 omnibus treasury: zero-rent `W...` sub-accounts (`CAP-0084`/`67`) with native NIST FIPS 204 `ML-DSA` authorization (`CAP-0087`) and 1-tx Q-Day Lockdown.**
 
-One `<40 KB` Soroban contract (`wasm32v1-none`) multiplexes unlimited `W...` deposit addresses onto a single `C...` vault and enforces FIPS 204 threshold policies inside `__check_auth`. The bundled TypeScript SDK handles ML-DSA's `3.3–7.2 KB` witness footprint via two-pass enforcing simulation.
+Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00M` for `secp256r1` passkeys) with a **`+5,434`-stroop (`+0.0005434 XLM`)** live PQ operator delta over Ed25519, letting treasuries support `100k+` users at **`0 XLM` per-sub-account reserve** (vs. `>= 150,000 XLM` locked in `1.5 XLM` per-user `G...` base reserves). One `< 40 KB` contract (`wasm32v1-none`) enforces FIPS 204 threshold policies inside `__check_auth` while `@mux204/sdk` handles `3.3–7.2 KB` witnesses via two-pass enforcing simulation.
 
 ---
 
@@ -18,7 +18,7 @@ One `<40 KB` Soroban contract (`wasm32v1-none`) multiplexes unlimited `W...` dep
 ```bash
 git clone https://github.com/AdamBuzzard/mux204.git && cd mux204
 npm install                 # Requires Node.js >= 22.12 (only Node is needed below unless rebuilding WASM)
-npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & deploy + 12 proof txs
+npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & 13 txs (deploy + 12 proofs)
 npm run test:sdk            # Runs offline @mux204/sdk + FIPS 204 cross-test unit suite
 cargo test --workspace      # Optional: runs Rust contract unit + proptest invariant suite (Rust 1.93.0)
 npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Terminal (http://localhost:4173)
@@ -28,7 +28,7 @@ npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Termin
 
 ## Target Users & Drop-In Usage
 
-- **Who integrates `mux204`:** Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries moving from classic `G...`/`M...` omnibus accounts onto Protocol 30 `C...` smart custody without paying per-customer XLM base reserves.
+- **Who integrates `mux204`:** Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries migrating from classic `G...`/`M...` omnibus accounts onto Protocol 30 `C...` self-custodial vaults without paying per-customer XLM base reserves (`100k` per-user `G...` accounts lock `>= 150k XLM`; `mux204` sub-accounts lock `0 XLM`).
 - **Why Protocol 30:** Native `CAP-0087` `ML-DSA` host verification runs inside Soroban smart accounts today, and `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing directly onto `C...` contracts.
 
 ```js
@@ -36,14 +36,17 @@ import {
   CTX_SOVEREIGN,
   encodeMuxedContractAddress,
   encodeSovereignMlDsaSig,
+  parseCap67DepositEvents,
   prepareAndSignPqTransaction,
   signMlDsa,
 } from "@mux204/sdk";
 
-const depositAddr = encodeMuxedContractAddress(VAULT_ID, 1042n); // Zero-rent W... deposit address
+const depositAddr = encodeMuxedContractAddress(VAULT_ID, 1042n); // Zero-rent W... invoice/deposit address
+const inbound = await parseCap67DepositEvents(rpcEvents, { vaultContractId: VAULT_ID, allowedSacIds: [XLM_SAC_ID] });
 const prepared = await prepareAndSignPqTransaction({
   server, tx, vaultContractId: VAULT_ID, networkPassphrase, feePayerKeypair,
   signPayload: (hash32) =>
+    // Post-lockdown (pq_only_mode = true); fresh Hybrid vaults use encodeHybridSig(...) (#9 HybridRequired)
     encodeSovereignMlDsaSig(pqPkHash, signMlDsa("MlDsa65", hash32, pqSecretKey, CTX_SOVEREIGN)),
 });
 ```
@@ -67,7 +70,7 @@ flowchart LR
 ```
 
 1. **Sub-Account Multiplexing (`CAP-0084` + `CAP-0067`):** External senders pay `W...` addresses (`0xB0` + 32B contract hash + 8B big-endian `mux_id` + CRC16) via standard SAC `transfer` or classic issuer `mint`. Attribution requires allowlisted SAC events and strict on-chain solvency (`sac.balance(self) - total_allocated >= amount`).
-2. **Mandatory Hybrid Custody -> 1-Tx Q-Day Lockdown:** Vaults initialize with `Hybrid AND` (`Ed25519 + ML-DSA-65`) so neither a pre-audit PQ bug nor classical compromise alone can move funds. One monotonic call (`activate_pq_only_mode`) retires all classical Ed25519 sovereigns and operators in one transaction.
+2. **Mandatory Hybrid Authorization -> 1-Tx Q-Day Lockdown:** Vaults initialize with `Hybrid AND` (`Ed25519 + ML-DSA-65`) so neither a pre-audit PQ bug nor classical compromise alone can move funds. One monotonic call (`activate_pq_only_mode`) retires all classical Ed25519 sovereigns and operators in one transaction.
 3. **`81×` Compressed Cold Recovery (`ColdRecoveryPkHash`):** An offline `ML-DSA-87` root public key (`2,592` B) is stored on-chain solely as a `32` B SHA-256 commitment until emergency execution, cutting idle key footprint by `81×` (`2,592 B -> 32 B`). `execute_cold_recovery` increments `SignerEpoch` (`O(1)` wipe of hot keys, reconcilers, and pending upgrades).
 4. **7-Day Timelocked Upgrades & Governance:** Contract WASM upgrades require `propose_upgrade` (`604,800s` delay) before `execute_upgrade` (`#37 UpgradeTimelocked` prior to maturity) and can be permanently disabled via `freeze_upgrades`.
 5. **Two-Pass Enforcing Simulation (`@mux204/sdk`):** Pass 1 records auth entries and ledger height; Pass 2 runs `simulateTransaction(signedTx, undefined, "enforce")` through real WASM `__check_auth` ML-DSA verification before fee assembly without subtracting inclusion headroom. Draft SEP-43 `submitOperations` computes and returns `txHash` prior to broadcast so RPC timeouts never double-spend.
@@ -115,12 +118,13 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 - **Outer Fee-Payer Boundary:** Stellar Layer-1 transaction envelopes and fee-payer accounts remain classical Ed25519 under Protocol 30. **A compromised Ed25519 fee-payer/relayer can spend only its small XLM gas float or temporarily delay relaying (bypassed by submitting through any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`) — it cannot forge `mux204`'s FIPS 204 `ML-DSA` `__check_auth` signature or move treasury principal.**
 - **Self-Contract Auth Only (`#4 DirectExternalCallForbidden`):** `__check_auth` restricts invocations strictly to `mux204`'s own contract address, blocking direct external `SAC.transfer(vault, ...)` or sub-contract calls that bypass sub-account accounting.
 - **Fail-Closed CAP-0067 & Regulated Assets:** Passive deposit attribution rejects unallowlisted SAC contracts (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing `txHash`/`eventId`, and out-of-range mux IDs, while `reconcile_clawback` settles regulated-asset issuer clawbacks bounded by actual pool deficit (`total_allocated - sac.balance`).
-- **Prototype Status:** `mux204` targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has **not** undergone a third-party external security audit.
+- **Prototype Status:** `mux204` targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has **not** undergone a third-party external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model and vulnerability disclosure process.
 
 ---
 
 ## Design Records & License
 
+- Security Policy & Threat Model: [`SECURITY.md`](SECURITY.md)
 - Telemetry & Proof Matrix: [`docs/SPIKE_RESULTS.md`](docs/SPIKE_RESULTS.md)
 - ADR-001: [`Hybrid AND & 81x Compressed Cold Storage`](docs/adr/001-hybrid-and-and-81x-cold-storage.md)
 - ADR-002: [`Timelocked Upgrades, Epoch Wipe & Adaptive TTLs`](docs/adr/002-timelocked-upgrades-and-adaptive-ttl.md)

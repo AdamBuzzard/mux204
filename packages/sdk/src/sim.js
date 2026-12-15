@@ -302,7 +302,7 @@ export async function prepareAndSignPqTransaction({
   onStage?.("sign_done", { signMs });
 
   // CRITICAL: Omit `sorobanData` when building `signedTx` so `assembleTransaction(signedTx, sim2)`
-  // never subtracts prior `resourceFee` from caller inclusion fee (`[CRIT-01]`).
+  // never subtracts prior `resourceFee` from caller inclusion fee.
   const invokeOp = tx.operations[invokeIdx];
   const signedTx = TransactionBuilder.cloneFrom(tx, {
     networkPassphrase,

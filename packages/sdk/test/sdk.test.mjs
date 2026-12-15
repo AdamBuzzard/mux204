@@ -84,7 +84,7 @@ test("ML-DSA-44 / 65 / 87 keygen, context sign/verify, length guards, and string
     assert.equal(verifyMlDsa(scheme, sig, payload, publicKey, wrongCtx), false);
   }
 
-  // [MED-04] Reject 32-byte seed passed as secretKey & bad sig lengths
+  // Reject 32-byte seed passed as secretKey & bad sig lengths
   assert.throws(
     () => signMlDsa(PQ_SCHEME.MlDsa65, payload, new Uint8Array(32), CTX_SOVEREIGN),
     /secretKey must be 4032 bytes/,
@@ -97,7 +97,7 @@ test("ML-DSA-44 / 65 / 87 keygen, context sign/verify, length guards, and string
     /valid FIPS 204 ML-DSA signature/,
   );
 
-  // [MED-04] String scheme names normalize cleanly in encodeColdRecoveryWitnessSig
+  // String scheme names normalize cleanly in encodeColdRecoveryWitnessSig
   const kp87 = keygenMlDsa("MlDsa87", new Uint8Array(32).fill(8));
   const sig87 = signMlDsa("MlDsa87", payload, kp87.secretKey, CTX_COLD_RECOVERY);
   const coldVal = encodeColdRecoveryWitnessSig("MlDsa87", kp87.publicKey, sig87);

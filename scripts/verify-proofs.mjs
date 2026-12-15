@@ -134,32 +134,45 @@ async function verifyWasmArtifacts(server) {
   );
   console.log(`[1/4] On-Chain WASM OK: ${VAULT_ID} executable.wasmHash=${liveWasmHashHex}`);
 
-  const candidates = [
-    path.resolve("apps/web/public/mux204.wasm"),
-    path.resolve("target/wasm32v1-none/release/mux204.wasm"),
-  ];
-  for (const filePath of candidates) {
-    if (!fs.existsSync(filePath)) {
-      if (filePath.includes("apps/web/public")) {
-        throw new Error(`Required static WASM missing: ${filePath}`);
-      }
-      console.log(
-        `      Tip: run 'stellar contract build --package mux204' to verify local target/wasm32v1-none bytecode.`,
-      );
-      continue;
-    }
-    const bytes = fs.readFileSync(filePath);
-    assert.ok(bytes.length < MAX_CONTRACT_BYTES, `${filePath} exceeds ${MAX_CONTRACT_BYTES} B`);
-    assert.equal(
-      bytes.length,
-      EXPECTED_WASM_BYTES,
-      `${filePath} byte length mismatch: expected ${EXPECTED_WASM_BYTES}, got ${bytes.length}`,
-    );
-    const shaHex = bytesToHex(await sha256Bytes(bytes));
-    assert.equal(shaHex, EXPECTED_WASM_SHA256, `${filePath} SHA-256 mismatch`);
+  const staticWasmPath = path.resolve("apps/web/public/mux204.wasm");
+  if (!fs.existsSync(staticWasmPath)) {
+    throw new Error(`Required static WASM missing: ${staticWasmPath}`);
+  }
+  const staticBytes = fs.readFileSync(staticWasmPath);
+  assert.ok(staticBytes.length < MAX_CONTRACT_BYTES, `${staticWasmPath} exceeds ${MAX_CONTRACT_BYTES} B`);
+  assert.equal(
+    staticBytes.length,
+    EXPECTED_WASM_BYTES,
+    `${staticWasmPath} byte length mismatch: expected ${EXPECTED_WASM_BYTES}, got ${staticBytes.length}`,
+  );
+  const staticShaHex = bytesToHex(await sha256Bytes(staticBytes));
+  assert.equal(staticShaHex, EXPECTED_WASM_SHA256, `${staticWasmPath} SHA-256 mismatch`);
+  console.log(
+    `      Pinned WASM OK: ${path.relative(process.cwd(), staticWasmPath)} (${staticBytes.length} B, sha256=${staticShaHex})`,
+  );
+
+  const localBuildPath = path.resolve("target/wasm32v1-none/release/mux204.wasm");
+  if (!fs.existsSync(localBuildPath)) {
     console.log(
-      `      Local WASM OK: ${path.relative(process.cwd(), filePath)} (${bytes.length} B, sha256=${shaHex})`,
+      `      Tip: run 'stellar contract build --package mux204' to verify local wasm32v1-none size bounds; checkout the release tag for byte-exact SEP-0055 reproduction.`,
     );
+  } else {
+    const localBytes = fs.readFileSync(localBuildPath);
+    assert.ok(localBytes.length < MAX_CONTRACT_BYTES, `${localBuildPath} exceeds ${MAX_CONTRACT_BYTES} B`);
+    const localShaHex = bytesToHex(await sha256Bytes(localBytes));
+    const relLocalPath = path.relative(process.cwd(), localBuildPath);
+    if (localShaHex === EXPECTED_WASM_SHA256 && localBytes.length === EXPECTED_WASM_BYTES) {
+      console.log(
+        `      Local WASM Exact Match OK: ${relLocalPath} (${localBytes.length} B, sha256=${localShaHex})`,
+      );
+    } else {
+      console.log(
+        `      Local WASM Build OK (under ${MAX_CONTRACT_BYTES} B cap): ${relLocalPath} (${localBytes.length} B, sha256=${localShaHex})`,
+      );
+      console.log(
+        `      Note: soroban-sdk 30.0.0 embeds git HEAD metadata (crate_git_revision) in custom WASM sections; checkout the release tag (e.g., git checkout v0.1.0) for byte-exact SEP-0055 reproduction.`,
+      );
+    }
   }
 }
 

@@ -2,7 +2,7 @@
 
 **Stellar Protocol 30 omnibus treasury: zero-rent `W...` sub-accounts (`CAP-0084`/`67`) with native NIST FIPS 204 `ML-DSA` authorization (`CAP-0087`) and 1-tx Q-Day Lockdown.**
 
-Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00M` for `secp256r1` passkeys) with a **`+5,434`-stroop (`+0.0005434 XLM`)** live PQ operator delta over Ed25519, letting treasuries support `100k+` users at **`0 XLM` per-sub-account reserve** (vs. `>= 150,000 XLM` locked in `1.5 XLM` per-user `G...` base reserves). One `< 40 KB` contract (`wasm32v1-none`) enforces FIPS 204 threshold policies inside `__check_auth` while `@mux204/sdk` handles `3.3–7.2 KB` witnesses via two-pass enforcing simulation.
+Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00M` for `secp256r1` passkeys) with a **`+5,434`-stroop (`+0.0005434 XLM`)** live PQ operator delta over Ed25519, letting treasuries support `100k+` users at **`0 XLM` per-sub-account reserve** (vs. `>= 150,000 XLM` locked in `1.5 XLM` per-user `G...` account + 1 trustline reserves). One `< 40 KB` contract (`wasm32v1-none`) enforces FIPS 204 threshold policies inside `__check_auth` while `@mux204/sdk` handles `3.3–7.2 KB` witnesses via two-pass enforcing simulation.
 
 ---
 
@@ -28,7 +28,7 @@ npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Termin
 
 ## Target Users & Drop-In Usage
 
-- **Who integrates `mux204`:** Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries migrating from classic `G...`/`M...` omnibus accounts onto Protocol 30 `C...` self-custodial vaults without paying per-customer XLM base reserves (`100k` per-user `G...` accounts lock `>= 150k XLM`; `mux204` sub-accounts lock `0 XLM`).
+- **Who integrates `mux204`:** Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries migrating from classic `G...`/`M...` omnibus accounts onto Protocol 30 `C...` smart-contract vaults without paying per-customer XLM account + trustline reserves (`100k` per-user `G...` accounts lock `>= 150k XLM`; `mux204` sub-accounts lock `0 XLM`).
 - **Why Protocol 30:** Native `CAP-0087` `ML-DSA` host verification runs inside Soroban smart accounts today, and `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing directly onto `C...` contracts.
 
 ```js

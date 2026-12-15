@@ -2419,6 +2419,7 @@ fn test_check_auth_rejects_bad_lengths_and_wrong_domain_contexts_post_lockdown()
         )]);
         assert!(client.try_withdraw_from_sub(&1, &f.token_a, &recipient, &10).is_err());
     }
+    assert_eq!(client.sub_balance(&1, &f.token_a), 500);
 }
 
 #[test]

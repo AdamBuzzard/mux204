@@ -515,7 +515,7 @@ function renderRailContent() {
         <p class="muted-text">
           Requires <code>PqOnlyMode = true</code> for pure <code>SovereignMlDsa(ML-DSA-65)</code>;
           bounded <code>OperatorMlDsa44</code> works pre- and post-lockdown under per-asset
-          CAP-0088 caps (XLM 6/12 XLM, TUSD 10/20 TUSD).
+          CAP-0088-safe caps (XLM 6/12 XLM, TUSD 10/20 TUSD).
         </p>
 
         <div class="btn-cluster">

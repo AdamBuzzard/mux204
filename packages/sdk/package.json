@@ -5,15 +5,17 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "sideEffects": false,
+  "main": "./src/index.js",
   "types": "./types/index.d.ts",
+  "files": [
+    "src",
+    "types"
+  ],
   "exports": {
-    ".": "./src/index.js",
-    "./utils": "./src/utils.js",
-    "./mldsa": "./src/mldsa.js",
-    "./sim": "./src/sim.js",
-    "./cap67": "./src/cap67.js",
-    "./cap88": "./src/cap88.js",
-    "./wallet": "./src/wallet.js"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    }
   },
   "peerDependencies": {
     "@stellar/stellar-sdk": "^17.5.0"

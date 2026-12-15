@@ -1,11 +1,11 @@
 # Security Policy & Threat Model
 
-`mux204` is clean-room reference software targeting Stellar Protocol 30 (`soroban-sdk 30.0.0`, `wasm32v1-none`), dual-licensed under MIT and Apache-2.0. **Notice:** Neither `soroban-sdk v30` nor `mux204` has undergone a third-party external security audit; treat all components as unaudited prototype software.
+`mux204` is clean-room reference software targeting Stellar Protocol 30 (`soroban-sdk 30.0.0`, `wasm32v1-none`), dual-licensed under MIT and Apache-2.0. **Notice:** `mux204` has not undergone a third-party external security audit; treat all crates, SDK modules, and demo tools in this repository as unaudited prototype software.
 
 ## Scope
 
 - [`crates/mux204`](crates/mux204) — Protocol 30 smart-account omnibus vault contract (`39,753` B compiled WASM).
-- [`crates/mux204-verifier`](crates/mux204-verifier) — Standalone `#![no_std]` FIPS 204 `ML-DSA` verification, `Hybrid AND`, `CAP-0088` cap math, and `CAP-0067` helpers (`#![deny(clippy::unwrap_used)]`).
+- [`crates/mux204-verifier`](crates/mux204-verifier) — Standalone `#![no_std]` FIPS 204 `ML-DSA` verification, `Hybrid AND`, `CAP-0088-safe` cap math, and `CAP-0067` helpers (`#![deny(clippy::unwrap_used)]`).
 - [`packages/sdk`](packages/sdk) — `@mux204/sdk` two-pass enforcing simulator, `W...` StrKey codec, `CAP-0067` event classifier, and XDR error decoder.
 - [`apps/web`](apps/web) — Static browser Q-Day Treasury Terminal operating purely in client RAM against Stellar Testnet.
 
@@ -22,7 +22,7 @@ Under Stage 1 of Stellar's post-quantum rollout (Protocol 30 / `CAP-0087`), `ML-
 - **Mandatory `Hybrid AND` Default & 1-Tx Q-Day Lockdown (`#8 PqOnlyModeActive`):** Fresh vaults enforce both Ed25519 and `ML-DSA-65` (`AND`, never `OR`) for Sovereign actions. Invoking `activate_pq_only_mode` atomically retires all classical Ed25519 sovereigns and operators while keeping bounded `OperatorMlDsa44` signers active.
 - **`81×` Hash-Committed Cold Recovery & `O(1)` Epoch Wipe (`#6 InvalidSigner`):** Only the 32-byte SHA-256 digest of the offline `ML-DSA-87` root public key (`2,592` B) sits on-chain (`ColdRecoveryPkHash`). Executing `execute_cold_recovery` verifies the root signature against role context `mux204:v1:cold_recovery` and increments `SignerEpoch`, invalidating all prior epoch keys, operators, reconcilers, and pending upgrades in `O(1)`.
 - **7-Day Timelocked Upgrades (`#37 UpgradeTimelocked`):** WASM upgrades require `propose_upgrade` (`604,800s` delay) before `execute_upgrade` and can be disabled irreversibly via `freeze_upgrades`.
-- **`CAP-0088` Persistent Rate Caps (`#13 PerTxCapExceeded`):** Operator per-asset caps (`per_tx_cap`, 24h rolling `daily_cap`, and per-ledger burst totals) live in persistent storage keyed by `(epoch, op_id, gen, token)` and use timestamp rollover math resilient to sub-5-second ledgers.
+- **`CAP-0088-Safe` Persistent Rate Caps (`#13 PerTxCapExceeded`):** Operator per-asset caps (`per_tx_cap`, 24h rolling `daily_cap`, and per-ledger burst totals) live in persistent storage keyed by `(epoch, op_id, gen, token)` and use timestamp rollover math resilient to sub-5-second ledgers.
 - **Fail-Closed `CAP-0067` Accounting & Regulated Assets:** Passive `W...` deposit attribution verifies trusted SAC contract IDs, excludes self-transfers and failed calls, deduplicates by `sha256(txHash:eventId)`, and enforces `sac.balance(self) - total_allocated >= amount`. Issuer clawbacks are settled monotonically via deficit-bounded `reconcile_clawback`.
 
 ## Browser Key Lifecycle (`apps/web`)

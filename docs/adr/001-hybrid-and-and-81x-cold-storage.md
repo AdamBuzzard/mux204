@@ -1,14 +1,14 @@
-# ADR-001: Mandatory Hybrid AND Default Custody and 81x Cold Recovery Compression
+# ADR-001: Mandatory Hybrid AND Default Authorization and 81x Cold Recovery Compression
 
 - **Status**: Accepted and verified on live Stellar Testnet (`2026-12-14`)
 - **Context**: Protocol 30 ("Bell") introduces native FIPS 204 `ML-DSA-44/65/87` verification (`CAP-0087`), but NIST post-quantum algorithms carry newer cryptanalytic and side-channel maturity profiles than battle-tested `Ed25519`, while `ML-DSA-87` public keys occupy `2,592` bytes apiece.
 
 ## Decision
 
-1. **Mandatory `Hybrid AND` Default Custody (`PqOnlyMode == false`)**:
+1. **Mandatory `Hybrid AND` Default Authorization (`PqOnlyMode == false`)**:
    - While `PqOnlyMode == false`, `SovereignMlDsa` is rejected (`Error::HybridRequired`) and all sovereign calls require `VaultSignature::Hybrid(ed_pk, ed_sig, pq_pk_hash, pq_sig)`, verifying **both** `Ed25519` and `ML-DSA` before modifying state.
    - Pre-validating PQ key and signature lengths before verifying `Ed25519` ensures malformed PQ payloads fail cheaply, while an attacker must break both schemes to forge sovereign authority pre-lockdown.
-   - Daily spend-capped operators use explicit `OperatorScheme::Ed25519` or `OperatorScheme::MlDsa44` variants constrained to single `withdraw_from_sub` contexts (`CAP-0088` timestamp rolling 24h caps).
+   - Daily spend-capped operators use explicit `OperatorScheme::Ed25519` or `OperatorScheme::MlDsa44` variants constrained to single `withdraw_from_sub` contexts (`CAP-0088-safe` timestamp rolling 24h caps).
 
 2. **One-Transaction Q-Day Lockdown (`activate_pq_only_mode`)**:
    - Once triggered by Sovereign `Hybrid` (or `ColdRecoveryWitness`), `PqOnlyMode` flips permanently to `true` (requiring `SovereignCount >= 1`), rejecting all classical `OperatorEd25519` (`Error::PqOnlyModeActive`) and `Hybrid` signatures, requiring pure `SovereignMlDsa` / `OperatorMlDsa44`, and blocking classical-account reconcilers until cleared or replaced by a contract reconciler.

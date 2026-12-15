@@ -295,13 +295,14 @@ async function fetchHorizonTxWithRetry(hash) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
         continue;
       }
-      throw new Error(`Horizon lookup failed for ${hash}: HTTP ${res.status}`);
+      const httpErr = new Error(`Horizon lookup failed for ${hash}: HTTP ${res.status}`);
+      httpErr.nonRetryable = true;
+      throw httpErr;
     } catch (err) {
-      if (attempt < 3) {
-        await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
-        continue;
+      if (err?.nonRetryable || attempt === 3) {
+        throw err;
       }
-      throw err;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
     }
   }
   throw new Error(`Horizon retries exhausted for ${hash}`);

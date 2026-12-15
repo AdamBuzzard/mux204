@@ -582,6 +582,47 @@ export async function launchEphemeralTreasury({ server, onProgress } = {}) {
   const pq65New = keygenMlDsa(PQ_SCHEME.MlDsa65);
   const pq65NewHash = await sha256Bytes(pq65New.publicKey);
 
+  try {
+    return await deployAndConfigureEphemeralVault({
+      rpcServer,
+      seqMap,
+      onProgress,
+      deployerKp,
+      recipientKp,
+      edSovKp,
+      edOpKp,
+      pq65,
+      pq65Hash,
+      pq44,
+      cold87,
+      cold87Hash,
+      pq65New,
+      pq65NewHash,
+    });
+  } catch (err) {
+    zeroizeSessionKeys({
+      keys: { deployerKp, recipientKp, edSovKp, edOpKp, pq65, pq44, cold87, pq65New },
+    });
+    throw err;
+  }
+}
+
+async function deployAndConfigureEphemeralVault({
+  rpcServer,
+  seqMap,
+  onProgress,
+  deployerKp,
+  recipientKp,
+  edSovKp,
+  edOpKp,
+  pq65,
+  pq65Hash,
+  pq44,
+  cold87,
+  cold87Hash,
+  pq65New,
+  pq65NewHash,
+}) {
   onProgress?.("Fetching pinned mux204.wasm & funding 2 ephemeral Testnet accounts via Friendbot…");
   const [{ bytes: wasmBytes, hash: wasmHash }] = await Promise.all([
     fetch("./mux204.wasm", { signal: AbortSignal.timeout(15_000) }).then(async (res) => {

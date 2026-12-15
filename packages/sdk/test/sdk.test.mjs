@@ -745,8 +745,9 @@ test("mldsa.js: getMlDsaAlg, normalizePqScheme, unsupported scheme, and bad seed
     verifyMlDsa(PQ_SCHEME.MlDsa65, sig65.subarray(0, 100), payload, kp65.publicKey, CTX_SOVEREIGN),
     false,
   );
+  const sig87 = signMlDsa(PQ_SCHEME.MlDsa87, payload, kp87.secretKey, CTX_COLD_RECOVERY);
   assert.throws(
-    () => verifyMlDsa(PQ_SCHEME.MlDsa87, kp87.secretKey, payload, new Uint8Array(10), CTX_COLD_RECOVERY),
+    () => verifyMlDsa(PQ_SCHEME.MlDsa87, sig87, payload, new Uint8Array(10), CTX_COLD_RECOVERY),
     /2592 bytes/,
   );
 });

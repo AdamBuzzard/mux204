@@ -75,6 +75,14 @@ export function encodeColdRecoveryWitnessSig(
 
 export const MUX204_ERROR_NAMES: Readonly<Record<number, string>>;
 
+export interface SimulationContractError extends Error {
+  simulationPass: 1 | 2;
+  rawHostError: string;
+  diagnosticEventsCount: number;
+  contractErrorCode?: number;
+  contractErrorName?: string | null;
+}
+
 export class RestoreRequiredError extends Error {
   restorePreamble: rpc.Api.SimulateTransactionRestoreResponse["restorePreamble"];
   constructor(
@@ -88,6 +96,8 @@ export function extractContractErrorCode(
   rawEvents?: Array<string | xdr.DiagnosticEvent>,
 ): number | null;
 
+export type SignPayloadResult = xdr.ScVal | { signatureScVal: xdr.ScVal; address?: string };
+
 export interface PrepareAndSignOptions {
   server: rpc.Server;
   tx: Transaction;
@@ -95,7 +105,7 @@ export interface PrepareAndSignOptions {
   signPayload: (
     payload32: Uint8Array,
     context: { entry: xdr.SorobanAuthorizationEntry; preimage: xdr.HashIdPreimage },
-  ) => Promise<xdr.ScVal | { signatureScVal: xdr.ScVal; address?: string }> | xdr.ScVal;
+  ) => Promise<SignPayloadResult> | SignPayloadResult;
   extraSigners?: Array<{
     address: string;
     signer: Parameters<typeof import("@stellar/stellar-sdk").authorizeEntry>[1];

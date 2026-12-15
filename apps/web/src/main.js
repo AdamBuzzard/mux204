@@ -951,15 +951,7 @@ async function loadPinnedSnapshot() {
 
 async function handleLaunchSession() {
   await runWithBusy("launch", async () => {
-    zeroizeSessionKeys(appState.session);
-    appState.step1Status = null;
-    appState.spoofResult = null;
-    appState.diffResult = null;
-    appState.step3DiffResult = null;
-    appState.inspectorDiffResult = null;
-    appState.clawbackBanner = null;
-    appState.oldEpochBlockedResult = null;
-
+    const prevSession = appState.session;
     const session = await launchEphemeralTreasury({
       server,
       onProgress: (msg) => {
@@ -970,6 +962,14 @@ async function handleLaunchSession() {
       },
     });
     appState.session = session;
+    appState.step1Status = null;
+    appState.spoofResult = null;
+    appState.diffResult = null;
+    appState.step3DiffResult = null;
+    appState.inspectorDiffResult = null;
+    appState.clawbackBanner = null;
+    appState.oldEpochBlockedResult = null;
+    zeroizeSessionKeys(prevSession);
     appState.stageTrace = [{ label: "Vault Deployed (Epoch 0)" }];
     appState.inspectorWInput = session.w1042;
     appState.inspectorContractInput = session.vaultContractId;
@@ -984,7 +984,7 @@ async function handleLaunchSession() {
         session.vaultContractId,
         8,
         8,
-      )} initialized with Hybrid AND custody + 81x Cold Recovery hash + OperatorEd25519 & OperatorMlDsa44.`,
+      )} initialized with Hybrid AND authorization + 81x Cold Recovery hash + OperatorEd25519 & OperatorMlDsa44.`,
     });
   });
 
@@ -1327,7 +1327,12 @@ async function handleClawbackReconcile() {
 
 initThemeToggle();
 initTabs();
-window.addEventListener("pagehide", () => zeroizeSessionKeys(appState.session));
+window.addEventListener("pagehide", (evt) => {
+  if (!evt.persisted) {
+    zeroizeSessionKeys(appState.session);
+    appState.session = null;
+  }
+});
 document.getElementById("btn-launch-session")?.addEventListener("click", handleLaunchSession);
 renderPinnedSection();
 renderAll();

@@ -244,10 +244,7 @@ async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
 
   for (let sendAttempt = 1; sendAttempt <= 4; sendAttempt++) {
     const sent = await server.sendTransaction(tx);
-    if (sent.status === "PENDING") {
-      break;
-    }
-    if (sent.status === "DUPLICATE" && sendAttempt > 1) {
+    if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
       break;
     }
     if (sent.status === "TRY_AGAIN_LATER") {
@@ -294,9 +291,8 @@ async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
 
 async function restoreFootprintWithAccount(server, sourceKp, restorePreamble, seqMap) {
   const account = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
-  const resourceFee = Number(restorePreamble?.minResourceFee ?? 100_000);
   const built = new TransactionBuilder(account, {
-    fee: String(Number(BASE_FEE) * 150 + resourceFee),
+    fee: String(Number(BASE_FEE) * 150),
     networkPassphrase: NETWORK,
   })
     .addOperation(Operation.restoreFootprint({}))
@@ -549,6 +545,11 @@ export function zeroizeSessionKeys(session) {
     if (session.keys[field]?.secretKey instanceof Uint8Array) {
       session.keys[field].secretKey.fill(0);
     }
+  }
+  for (const kpField of ["deployerKp", "recipientKp", "edSovKp", "edOpKp"]) {
+    const kp = session.keys[kpField];
+    if (kp?._secretSeed instanceof Uint8Array) kp._secretSeed.fill(0);
+    if (kp?._secretKey instanceof Uint8Array) kp._secretKey.fill(0);
   }
 }
 
@@ -822,21 +823,25 @@ export async function runStep1DepositAndReconcile(session, muxId = session.defau
   let xlmEvt = null;
   let tusdEvt = null;
   for (let pollAttempt = 1; pollAttempt <= 5; pollAttempt++) {
-    const eventsRes = await session.server.getEvents({
-      startLedger,
-      endLedger,
-      filters,
-      limit: 100,
-    });
-    rawEvents = eventsRes.events ?? [];
-    const parsed = await parseCap67DepositEvents(rawEvents, {
-      vaultContractId: session.vaultContractId,
-      allowedSacIds: [session.xlmSacId, session.tusdSacId],
-    });
-    xlmEvt = parsed.find((d) => d.txHash === xlmTx.txHash && d.muxId === BigInt(muxId));
-    tusdEvt = parsed.find((d) => d.txHash === tusdTx.txHash && d.muxId === BigInt(muxId));
-    if (xlmEvt && tusdEvt) {
-      break;
+    try {
+      const eventsRes = await session.server.getEvents({
+        startLedger,
+        endLedger,
+        filters,
+        limit: 100,
+      });
+      rawEvents = eventsRes.events ?? [];
+      const parsed = await parseCap67DepositEvents(rawEvents, {
+        vaultContractId: session.vaultContractId,
+        allowedSacIds: [session.xlmSacId, session.tusdSacId],
+      });
+      xlmEvt = parsed.find((d) => d.txHash === xlmTx.txHash && d.muxId === BigInt(muxId));
+      tusdEvt = parsed.find((d) => d.txHash === tusdTx.txHash && d.muxId === BigInt(muxId));
+      if (xlmEvt && tusdEvt) {
+        break;
+      }
+    } catch (err) {
+      if (pollAttempt === 5) throw err;
     }
     if (pollAttempt < 5) {
       await sleep(1000);

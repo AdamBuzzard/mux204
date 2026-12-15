@@ -139,12 +139,10 @@ test("FIPS 204 ML-DSA-65 golden vector keygen + deterministic signature cross-ch
 });
 
 test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed rejections", async () => {
-  const vaultId = xdr.ContractId ? null : null;
   const sender = Keypair.random().publicKey();
   const cVault = "CA3X5ELS2M7SJWVPDBZNZQUI4VWM27SYPZPGX6AAPZROUX4HRCOUPLWL";
   const sacId = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
   const fakeSacId = "CDOT3ABZIZ42C43HIVMHMOLDY6T7PKHTTZQYS5POBAPCZKVVD4Y3EW57";
-  void vaultId;
 
   const muxId = 18_446_744_073_709_551_610n;
   const wAddr = encodeMuxedContractAddress(cVault, muxId);

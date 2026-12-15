@@ -23,7 +23,23 @@ export const CTX_COLD_RECOVERY: Uint8Array;
 export function bytesToHex(bytes: Uint8Array): string;
 export function sha256Bytes(input: Uint8Array | string): Promise<Uint8Array>;
 
+export interface MlDsaAlgorithm {
+  keygen(seed?: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array };
+  sign(
+    message: Uint8Array,
+    secretKey: Uint8Array,
+    opts?: { context?: Uint8Array; extraEntropy?: Uint8Array | false },
+  ): Uint8Array;
+  verify(
+    signature: Uint8Array,
+    message: Uint8Array,
+    publicKey: Uint8Array,
+    opts?: { context?: Uint8Array },
+  ): boolean;
+}
+
 export function normalizePqScheme(scheme: PqSchemeInput): PqSchemeId;
+export function getMlDsaAlg(scheme: PqSchemeInput): MlDsaAlgorithm;
 export function keygenMlDsa(
   scheme: PqSchemeInput,
   seed32?: Uint8Array,

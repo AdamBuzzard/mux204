@@ -1121,6 +1121,9 @@ async function loadMainnetStatus() {
     ]);
     appState.mainnetHealth = health;
     appState.mainnetCanarySnapshot = canarySnap;
+    if (health?.latestLedgerSeq) {
+      updateLiveLedgerClock(health.latestLedgerSeq, health.closeTimeMs);
+    }
   } catch (err) {
     addReceipt({
       title: "Read-only Mainnet RPC error",

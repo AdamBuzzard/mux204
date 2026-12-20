@@ -59,10 +59,30 @@ function renderMainnetCanaryModeHtml(state) {
       snap?.ttlLedgers != null ? Math.floor((snap.ttlLedgers * 5) / 86_400) : null;
     const wasmStatus =
       snap?.matchesPinnedWasm === true
-        ? `✓ Matches Pinned (${PINNED_WASM_BYTES.toLocaleString("en-US")} B)`
+        ? `✓ Pinned Match`
         : snap?.wasmHashHex
-          ? `sha256: ${shortStr(snap.wasmHashHex, 10, 8)}`
+          ? `Custom WASM`
           : "syncing…";
+    const wasmMeta =
+      snap?.matchesPinnedWasm === true
+        ? `${PINNED_WASM_BYTES.toLocaleString("en-US")} B${ttlDays != null ? ` • ~${ttlDays}d TTL` : ""}`
+        : ttlDays != null
+          ? `~${ttlDays}d TTL (${formatInt(snap.ttlLedgers)} ledgers)`
+          : "checking TTL…";
+    const validAssets = (snap?.assets ?? []).filter((a) => !a.error);
+    const hasDeficit = validAssets.some((a) => a.delta < 0n);
+    const allExactZeroDelta = validAssets.length > 0 && validAssets.every((a) => a.delta === 0n);
+    const solvencyBadge = !snap
+      ? `<span class="badge badge-neutral">Syncing…</span>`
+      : hasDeficit
+        ? `<span class="badge badge-crimson">✕ DEFICIT</span>`
+        : allExactZeroDelta
+          ? `<span class="badge badge-emerald">✓ 1:1 EXACT</span>`
+          : `<span class="badge badge-amber">● UNALLOCATED</span>`;
+    const tvlSummary =
+      validAssets.length > 0
+        ? validAssets.map((a) => `${formatStroops(a.sacBalance)} ${a.symbol}`).join(" / ")
+        : "syncing SAC balances…";
     const tableHtml =
       canary.rows.length > 0
         ? renderProofMatrixTableHtml(canary.rows, {
@@ -82,6 +102,13 @@ function renderMainnetCanaryModeHtml(state) {
             canary.deployTx
               ? ` • Deploy TX: <a href="${explorerTxUrl(canary.deployTx, "mainnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
                   shortStr(canary.deployTx, 8, 8),
+                )}</a>`
+              : ""
+          }
+          ${
+            canary.uploadTx
+              ? ` • WASM Upload: <a href="${explorerTxUrl(canary.uploadTx, "mainnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+                  shortStr(canary.uploadTx, 8, 8),
                 )}</a>`
               : ""
           }
@@ -109,9 +136,12 @@ function renderMainnetCanaryModeHtml(state) {
         <div class="kpi-card">
           <span class="kpi-label">On-Chain WASM Verification</span>
           <div class="kpi-value">${escapeHtml(wasmStatus)}</div>
-          <span class="mono-meta">${
-            ttlDays != null ? `~${ttlDays}d TTL (${formatInt(snap.ttlLedgers)} ledgers)` : "checking TTL…"
-          }</span>
+          <span class="mono-meta">${escapeHtml(wasmMeta)}</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Final TVL &amp; Solvency</span>
+          <div class="kpi-value">${solvencyBadge}</div>
+          <span class="mono-meta">${escapeHtml(tvlSummary)}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Mainnet Ledger &amp; Clock</span>

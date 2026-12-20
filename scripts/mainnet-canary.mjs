@@ -64,6 +64,7 @@ function parseArgs(argv) {
     usdcCap: 500_000_000n,
     keyfileOut: "",
     payerKeyfile: "",
+    recoveryKeyfile: "",
     preflightOnly: false,
   };
 
@@ -109,6 +110,9 @@ function parseArgs(argv) {
         break;
       case "--payer-keyfile":
         opts.payerKeyfile = next();
+        break;
+      case "--recovery-keyfile":
+        opts.recoveryKeyfile = next();
         break;
       case "--preflight-only":
         opts.preflightOnly = true;
@@ -178,6 +182,7 @@ Options:
   --usdc-cap <stroops>            deploy-treasury per-tx ML-DSA-44 secondary asset cap (default: 500000000)
   --keyfile-out <abs-path>        Required for deploy-treasury; must be outside this repository
   --payer-keyfile <abs-path>      Mainnet payer JSON ({ secretKey }) outside repo, mode 0600
+  --recovery-keyfile <abs-path>   Optional temp canary keyfile (mode 0600), auto-deleted at 0 TVL
   --preflight-only                Verify RPC health, CAP-0088 headerXdr, feeStats, and WASM hash only
 `);
 }
@@ -283,7 +288,7 @@ function recordSubmittedSeq(tx, publicKey, seqMap) {
   }
 }
 
-async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
+async function sendAndConfirm(server, tx, signers = [], seqMap = null, { settleMs = 0 } = {}) {
   for (const kp of signers) {
     tx.sign(kp);
   }
@@ -314,6 +319,9 @@ async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
   while (Date.now() < deadline) {
     const polled = await server.getTransaction(txHash);
     if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      if (settleMs > 0) {
+        await new Promise((r) => setTimeout(r, settleMs));
+      }
       return {
         txHash,
         txBytes,
@@ -335,7 +343,7 @@ async function submitStandardOp(
   sourceKp,
   op,
   signers,
-  { networkPassphrase, inclusionFeeStroops, prepare = true, seqMap },
+  { networkPassphrase, inclusionFeeStroops, prepare = true, seqMap, settleMs = 0 },
 ) {
   const account = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
   const built = new TransactionBuilder(account, {
@@ -346,7 +354,7 @@ async function submitStandardOp(
     .setTimeout(60)
     .build();
   const tx = prepare ? await server.prepareTransaction(built) : built;
-  return sendAndConfirm(server, tx, signers, seqMap);
+  return sendAndConfirm(server, tx, signers, seqMap, { settleMs });
 }
 
 async function queryReadOnly(server, contractId, callerPublicKey, method, args, networkPassphrase) {
@@ -390,6 +398,7 @@ async function invokeWithVaultAuth(
     networkPassphrase,
     inclusionFeeStroops,
     seqMap,
+    settleMs = 0,
   },
 ) {
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -412,7 +421,7 @@ async function invokeWithVaultAuth(
         networkPassphrase,
       });
 
-      const confirmed = await sendAndConfirm(server, prepared.tx, [], seqMap);
+      const confirmed = await sendAndConfirm(server, prepared.tx, [], seqMap, { settleMs });
       assert.equal(confirmed.txBytes, prepared.txBytes);
       return {
         ...confirmed,
@@ -543,6 +552,7 @@ async function main() {
 
   let resolvedKeyfileOut = "";
   let resolvedPayerKeyfile = "";
+  let resolvedRecoveryKeyfile = "";
   const customAsset = parseCustomAsset(opts.asset || process.env.STELLAR_CANARY_ASSET || "");
   if (opts.mode === "deploy-treasury") {
     if (!opts.keyfileOut) {
@@ -552,6 +562,9 @@ async function main() {
   }
   if (opts.payerKeyfile) {
     resolvedPayerKeyfile = assertOutsideRepo(opts.payerKeyfile);
+  }
+  if (opts.recoveryKeyfile) {
+    resolvedRecoveryKeyfile = assertOutsideRepo(opts.recoveryKeyfile);
   }
 
   const server = createFailoverRpcServer(rpcUrls);
@@ -630,6 +643,7 @@ async function main() {
       networkPassphrase,
       inclusionFeeStroops: preflight.inclusionFeeStroops,
       seqMap,
+      settleMs: isMainnet ? 2500 : 0,
     };
 
     let uploadTx = null;
@@ -675,6 +689,36 @@ async function main() {
     const hybridSign = makeHybridSigner({ edSovKp, pq65, pq65Hash });
     const sovPqSign = makeSovereignPqSigner({ pq65, pq65Hash });
     const validUntilTs = BigInt(Math.floor(Date.now() / 1000) + 86_400 * 90);
+    const expectedOpPq44Id = await sha256Bytes(pq44.publicKey);
+
+    if (opts.mode === "deploy-treasury") {
+      const keyPayload = {
+        network: opts.network,
+        vaultContractId,
+        sampleW1042: w1042,
+        wasmHashHex,
+        deployTxHash: deployTx.txHash,
+        pqOnlyMode: false,
+        edSovPublicKey: edSovKp.publicKey(),
+        edSovSecretKey: edSovKp.secret(),
+        pq65PublicKeyHex: bytesToHex(pq65.publicKey),
+        pq65SecretKeyHex: bytesToHex(pq65.secretKey),
+        pq65HashHex: bytesToHex(pq65Hash),
+        pq44PublicKeyHex: bytesToHex(pq44.publicKey),
+        pq44SecretKeyHex: bytesToHex(pq44.secretKey),
+        opPq44IdHex: bytesToHex(expectedOpPq44Id),
+        cold87PublicKeyHex: bytesToHex(cold87.publicKey),
+        cold87SecretKeyHex: bytesToHex(cold87.secretKey),
+        cold87HashHex: bytesToHex(cold87Hash),
+      };
+      fs.mkdirSync(path.dirname(resolvedKeyfileOut), { recursive: true });
+      fs.writeFileSync(resolvedKeyfileOut, JSON.stringify(keyPayload, null, 2), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      fs.chmodSync(resolvedKeyfileOut, 0o600);
+      console.log(`[setup] Persisted keyfile (mode 0600) before operator registration: ${resolvedKeyfileOut}`);
+    }
 
     console.log("[setup] Registering OperatorMlDsa44...");
     const setOpTx = await invokeWithVaultAuth(server, {
@@ -689,7 +733,7 @@ async function main() {
     const opSign = makeOpMlDsa44Signer({ pq44, opPq44Id });
 
     const customAsset = parseCustomAsset(opts.asset || process.env.STELLAR_CANARY_ASSET || "");
-  if (opts.mode === "deploy-treasury") {
+    if (opts.mode === "deploy-treasury") {
       await invokeWithVaultAuth(server, {
         vaultContractId,
         feePayerKp: deployerKp,
@@ -722,32 +766,6 @@ async function main() {
         });
       }
 
-      const keyPayload = {
-        network: opts.network,
-        vaultContractId,
-        sampleW1042: w1042,
-        wasmHashHex,
-        deployTxHash: deployTx.txHash,
-        pqOnlyMode: false,
-        edSovPublicKey: edSovKp.publicKey(),
-        edSovSecretKey: edSovKp.secret(),
-        pq65PublicKeyHex: bytesToHex(pq65.publicKey),
-        pq65SecretKeyHex: bytesToHex(pq65.secretKey),
-        pq65HashHex: bytesToHex(pq65Hash),
-        pq44PublicKeyHex: bytesToHex(pq44.publicKey),
-        pq44SecretKeyHex: bytesToHex(pq44.secretKey),
-        opPq44IdHex: bytesToHex(opPq44Id),
-        cold87PublicKeyHex: bytesToHex(cold87.publicKey),
-        cold87SecretKeyHex: bytesToHex(cold87.secretKey),
-        cold87HashHex: bytesToHex(cold87Hash),
-      };
-      fs.mkdirSync(path.dirname(resolvedKeyfileOut), { recursive: true });
-      fs.writeFileSync(resolvedKeyfileOut, JSON.stringify(keyPayload, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      fs.chmodSync(resolvedKeyfileOut, 0o600);
-
       console.log(
         JSON.stringify(
           {
@@ -772,6 +790,28 @@ async function main() {
     }
 
     // ── Canary Mode: Disposable Multi-Asset Zero-TVL Proof ──
+    if (resolvedRecoveryKeyfile) {
+      const recoveryPayload = {
+        network: opts.network,
+        vaultContractId,
+        edSovPublicKey: edSovKp.publicKey(),
+        edSovSecretKey: edSovKp.secret(),
+        pq65PublicKeyHex: bytesToHex(pq65.publicKey),
+        pq65SecretKeyHex: bytesToHex(pq65.secretKey),
+        pq65HashHex: bytesToHex(pq65Hash),
+        pq44PublicKeyHex: bytesToHex(pq44.publicKey),
+        pq44SecretKeyHex: bytesToHex(pq44.secretKey),
+        opPq44IdHex: bytesToHex(opPq44Id),
+      };
+      fs.mkdirSync(path.dirname(resolvedRecoveryKeyfile), { recursive: true });
+      fs.writeFileSync(resolvedRecoveryKeyfile, JSON.stringify(recoveryPayload, null, 2), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      fs.chmodSync(resolvedRecoveryKeyfile, 0o600);
+      console.log(`[canary] Saved temp recovery keyfile (mode 0600, auto-deleted at 0 TVL).`);
+    }
+
     const assets = [{ symbol: "XLM", sacId: xlmSacId, amount: opts.xlmAmount, senderKp: deployerKp }];
 
     if (opts.usdcAmount > 0n) {
@@ -945,7 +985,6 @@ async function main() {
     console.log("[step 3] Executing Hybrid AND payout from #1042 via submitOperations...");
     for (const a of assets) {
       const remain1042 = a.amount - a.amount / 2n;
-      const feeAcc = await loadSyncedAccount(server, deployerKp.publicKey(), seqMap);
       const op = new Contract(vaultContractId).call(
         "withdraw_from_sub",
         scU64(1042n),
@@ -953,23 +992,68 @@ async function main() {
         scAddr(returnAddr),
         scI128(remain1042),
       );
-      const res = await submitOperations([op.toXdr("base64")], {
-        server,
-        sourceAccount: feeAcc,
-        vaultContractId,
-        signPayload: hybridSign,
-        feePayerKeypair: deployerKp,
-        networkPassphrase,
-        baseFee: String(preflight.inclusionFeeStroops),
-      });
-      assert.equal(res.status, "confirmed", `Hybrid withdraw failed for ${a.symbol}: ${res.status}`);
-      recordSubmittedSeq(res.prepared.tx, deployerKp.publicKey(), seqMap);
+      let confirmedRes = null;
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        const feeAcc = await loadSyncedAccount(server, deployerKp.publicKey(), seqMap);
+        const bumpedFee =
+          attempt === 1
+            ? preflight.inclusionFeeStroops
+            : Math.min(500_000, preflight.inclusionFeeStroops * Math.max(2, attempt * 2));
+        const res = await submitOperations([op.toXdr("base64")], {
+          server,
+          sourceAccount: feeAcc,
+          vaultContractId,
+          signPayload: hybridSign,
+          feePayerKeypair: deployerKp,
+          networkPassphrase,
+          baseFee: String(bumpedFee),
+        });
+        if (res.status === "confirmed") {
+          confirmedRes = res;
+          break;
+        }
+        if (res.status === "unknown") {
+          const pollDeadline = Date.now() + 30_000;
+          while (Date.now() < pollDeadline) {
+            try {
+              const polled = await server.getTransaction(res.txHash);
+              if (polled.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+                confirmedRes = {
+                  ...res,
+                  status: "confirmed",
+                  ledger: Number(polled.ledger),
+                  result: polled,
+                };
+                break;
+              }
+              if (polled.status === rpc.Api.GetTransactionStatus.FAILED) {
+                throw new Error(`submitOperations tx FAILED on-chain (${res.txHash}) at ledger ${polled.ledger}`);
+              }
+            } catch (pollErr) {
+              if (pollErr instanceof Error && pollErr.message.includes("FAILED on-chain")) {
+                throw pollErr;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          if (confirmedRes) break;
+          throw new Error(`Hybrid withdraw status remained unknown for ${a.symbol} (${res.txHash})`);
+        }
+        if (res.status === "retryable" && attempt < 5) {
+          console.log(`[step 3] RPC returned retryable for ${a.symbol} (attempt ${attempt}/5); retrying with bumped fee...`);
+          await new Promise((r) => setTimeout(r, 2500 * attempt));
+          continue;
+        }
+        assert.equal(res.status, "confirmed", `Hybrid withdraw failed for ${a.symbol}: ${res.status}`);
+      }
+      assert.ok(confirmedRes, `Hybrid withdraw did not confirm for ${a.symbol}`);
+      recordSubmittedSeq(confirmedRes.prepared.tx, deployerKp.publicKey(), seqMap);
       proof.txs[`hybridWithdraw_${a.symbol}`] = {
-        txHash: res.txHash,
-        ledger: res.ledger,
-        cpuInstructions: res.prepared.cpuInstructions,
-        txBytes: res.prepared.txBytes,
-        feeChargedStroops: Number(res.result.resultXdr.feeCharged),
+        txHash: confirmedRes.txHash,
+        ledger: confirmedRes.ledger,
+        cpuInstructions: confirmedRes.prepared.cpuInstructions,
+        txBytes: confirmedRes.prepared.txBytes,
+        feeChargedStroops: Number(confirmedRes.result.resultXdr.feeCharged),
       };
     }
 
@@ -1043,6 +1127,11 @@ async function main() {
         );
         assert.equal(val, 0n, `Expected ${fnName} == 0 for ${a.symbol}, got ${val}`);
       }
+    }
+
+    if (resolvedRecoveryKeyfile && fs.existsSync(resolvedRecoveryKeyfile)) {
+      fs.unlinkSync(resolvedRecoveryKeyfile);
+      console.log("[canary] Auto-deleted temp recovery keyfile after 0 TVL check.");
     }
 
     console.log("[canary] ALL STEPS CONFIRMED • FINAL TVL = 0 EXACT");

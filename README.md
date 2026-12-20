@@ -6,10 +6,12 @@ Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00
 
 ---
 
-## Live Testnet Proofs & Quickstart
+## Live Mainnet & Testnet Proofs & Quickstart
 
 | Artifact | Verified Value |
 | --- | --- |
+| Mainnet Canary Vault (`0` TVL) | [`CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB`](https://stellar.expert/explorer/public/contract/CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB) (Deploy: [`cbd32144…25d60`](https://stellar.expert/explorer/public/tx/cbd321447a53c3b86d88d806d67271a73ed10bdf0cf2ccff60f839bd09025d60), WASM Upload: [`d26d9673…9215`](https://stellar.expert/explorer/public/tx/d26d967395e34d79fb1603cf13f1ec0a50ea2dd431172885ed74eafd019b9215)) |
+| Mainnet Canary Final `ML-DSA-65` Sweep | [`f7706b00…cead`](https://stellar.expert/explorer/public/tx/f7706b00bfdc79e338f174d62cc3d97a1c9af2466727d386238dc174be61cead) (XLM, `0.0022606 XLM`) / [`947c256f…e123`](https://stellar.expert/explorer/public/tx/947c256f0052d5adad22554ed517dcbc9e711030778f43b649664592afede123) (USDC, `0.0022831 XLM`, `0` TVL exact) |
 | Vault Contract (`Testnet`) | [`CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`](https://stellar.expert/explorer/testnet/contract/CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS) |
 | Deploy Transaction | [`7716f879…ef17d`](https://stellar.expert/explorer/testnet/tx/7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d) |
 | Sample `W...` (`mux_id = 1042`) | `WBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEAAAAAAAAAAECKWYY` |

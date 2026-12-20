@@ -548,6 +548,11 @@ table.telemetry-table {
   background: var(--surface);
 }
 
+.telemetry-table tbody td:nth-child(2) .badge {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .highlight-row th,
 .highlight-row td {
   background: var(--emerald-bg);

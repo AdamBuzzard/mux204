@@ -16,6 +16,9 @@ export const DEFAULT_PQ_PBKDF2_ITERATIONS = 600_000;
 export const ENTROPY_DOMAINS = Object.freeze({
   SEP53: "sep53",
   MANAGE_DATA_V1: "manage-data-v1",
+  PASSKEY_PRF: "passkey-prf",
+  SEP53_PRF: "sep53-prf",
+  MANAGE_DATA_PRF: "manage-data-prf",
 });
 
 const MANAGE_DATA_KEY = "mux204:v1:pq-derive";
@@ -375,92 +378,28 @@ async function hkdfSeed32(hkdfKey, salt, entropyDomain, roleLabel) {
   return new Uint8Array(bits);
 }
 
-/**
- * Provider-agnostic dual-factor post-quantum (PBKDF2-SHA-512 + HKDF) RAM key derivation suitable for ANY wallet
- * (Stellar SEP-0053, Stellar manageData, EVM, Solana, Passkey PRF, or threshold KMS).
- *
- * Combines `rootEntropyBytes` with a `PBKDF2-SHA-512` stretched PQ Passphrase via
- * `HKDF-SHA-256`, domain-separated by `entropyDomain`.
- */
-export async function deriveVaultKeySuiteFromRawEntropy({
-  ownerId,
-  rootEntropyBytes,
+async function deriveSuiteFromIkm({
+  ikm,
+  hkdfSalt,
+  cleanOwner,
+  cleanDomain,
+  netTag,
   networkPassphrase,
-  vaultSlot = 0,
-  entropyDomain = "custom",
-  passphrase,
-  pbkdf2Iterations = DEFAULT_PQ_PBKDF2_ITERATIONS,
-  coldRecoveryHashHex = "",
-  minPassphraseLength = PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
-  deployerAddress = null,
+  slot,
+  externalColdHashBytes,
+  deployerAddress,
 }) {
-  const netTag = resolveNetworkTag(networkPassphrase);
-  const slot = validateSlot(vaultSlot);
-  const cleanOwner = String(ownerId ?? "").trim();
-  if (!cleanOwner) {
-    throw new Error("ownerId must be a non-empty identifier");
-  }
-  if (/[|\s\x00-\x1f]/.test(cleanOwner)) {
-    throw new Error("ownerId must not contain pipe or whitespace characters");
-  }
-  const cleanDomain = String(entropyDomain ?? "").trim();
-  if (!cleanDomain) {
-    throw new Error("entropyDomain must be a non-empty identifier");
-  }
-  if (!/^[a-z0-9._-]+$/i.test(cleanDomain)) {
-    throw new Error("entropyDomain must match /^[a-z0-9._-]+$/i");
-  }
-  if (!(rootEntropyBytes instanceof Uint8Array) || rootEntropyBytes.length < 32) {
-    throw new Error("rootEntropyBytes must be a Uint8Array of at least 32 bytes");
-  }
-  if (!Number.isInteger(pbkdf2Iterations) || pbkdf2Iterations < 100_000) {
-    throw new RangeError("pbkdf2Iterations must be an integer >= 100000");
-  }
-  if (typeof passphrase !== "string" || passphrase.length < minPassphraseLength) {
-    throw new Error(`PQ passphrase must be at least ${minPassphraseLength} characters`);
-  }
-
-  let externalColdHashBytes = null;
-  if (coldRecoveryHashHex && String(coldRecoveryHashHex).trim().length > 0) {
-    externalColdHashBytes = hexToBytesStrict(coldRecoveryHashHex, 32, "coldRecoveryHashHex");
-    if (isAllZero(externalColdHashBytes)) {
-      throw new Error("coldRecoveryHashHex cannot be all zeros");
-    }
-  }
-
   const subtle = getWebCrypto().subtle;
-  const pbkdf2Salt = await sha256Bytes(
-    `mux204:v1:pbkdf2|${netTag}|${cleanOwner}|${cleanDomain}|${slot}`,
-  );
-  const entropyCopy = Uint8Array.from(rootEntropyBytes);
-  const passBytes = TEXT_ENCODER.encode(passphrase);
-
-  let pbkdf2Out = null;
-  let ikm = null;
   let edSeed = null;
   let pq65Seed = null;
   let pq44Seed = null;
   let cold87Seed = null;
 
   try {
-    const basePassKey = await subtle.importKey("raw", passBytes, "PBKDF2", false, ["deriveBits"]);
-    const pbkdf2Bits = await subtle.deriveBits(
-      {
-        name: "PBKDF2",
-        salt: pbkdf2Salt,
-        iterations: pbkdf2Iterations,
-        hash: "SHA-512",
-      },
-      basePassKey,
-      512,
-    );
-    pbkdf2Out = new Uint8Array(pbkdf2Bits);
-    ikm = concatBytes(entropyCopy, pbkdf2Out);
-
     const hkdfKey = await subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-    edSeed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "sovereign-ed25519");
-    pq65Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "sovereign-ml-dsa-65");
-    pq44Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "operator-ml-dsa-44");
+    edSeed = await hkdfSeed32(hkdfKey, hkdfSalt, cleanDomain, "sovereign-ed25519");
+    pq65Seed = await hkdfSeed32(hkdfKey, hkdfSalt, cleanDomain, "sovereign-ml-dsa-65");
+    pq44Seed = await hkdfSeed32(hkdfKey, hkdfSalt, cleanDomain, "operator-ml-dsa-44");
 
     const edSovKp = Keypair.fromRawEd25519Seed(edSeed);
     const edSovPk32 = Uint8Array.from(edSovKp.rawPublicKey());
@@ -476,7 +415,7 @@ export async function deriveVaultKeySuiteFromRawEntropy({
       cold87Hash = externalColdHashBytes;
       externalColdHash = true;
     } else {
-      cold87Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "cold-ml-dsa-87");
+      cold87Seed = await hkdfSeed32(hkdfKey, hkdfSalt, cleanDomain, "cold-ml-dsa-87");
       cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87, cold87Seed);
       cold87Hash = await sha256Bytes(cold87.publicKey);
     }
@@ -532,14 +471,254 @@ export async function deriveVaultKeySuiteFromRawEntropy({
       zeroize,
     };
   } finally {
-    zeroizeBuffer(entropyCopy);
-    zeroizeBuffer(passBytes);
-    zeroizeBuffer(pbkdf2Out);
-    zeroizeBuffer(ikm);
     zeroizeBuffer(edSeed);
     zeroizeBuffer(pq65Seed);
     zeroizeBuffer(pq44Seed);
     zeroizeBuffer(cold87Seed);
+  }
+}
+
+function validateOwnerAndDomain(ownerId, entropyDomain) {
+  const cleanOwner = String(ownerId ?? "").trim();
+  if (!cleanOwner) {
+    throw new Error("ownerId must be a non-empty identifier");
+  }
+  if (/[|\s\x00-\x1f]/.test(cleanOwner)) {
+    throw new Error("ownerId must not contain pipe or whitespace characters");
+  }
+  const cleanDomain = String(entropyDomain ?? "").trim();
+  if (!cleanDomain) {
+    throw new Error("entropyDomain must be a non-empty identifier");
+  }
+  if (!/^[a-z0-9._-]+$/i.test(cleanDomain)) {
+    throw new Error("entropyDomain must match /^[a-z0-9._-]+$/i");
+  }
+  return { cleanOwner, cleanDomain };
+}
+
+function parseOptionalColdHash(coldRecoveryHashHex) {
+  if (!coldRecoveryHashHex || String(coldRecoveryHashHex).trim().length === 0) {
+    return null;
+  }
+  const bytes = hexToBytesStrict(coldRecoveryHashHex, 32, "coldRecoveryHashHex");
+  if (isAllZero(bytes)) {
+    throw new Error("coldRecoveryHashHex cannot be all zeros");
+  }
+  return bytes;
+}
+
+/**
+ * Provider-agnostic dual-factor post-quantum (PBKDF2-SHA-512 + HKDF) RAM key derivation suitable for ANY wallet
+ * (Stellar SEP-0053, Stellar manageData, EVM, Solana, Passkey PRF, or threshold KMS).
+ *
+ * Combines `rootEntropyBytes` with a `PBKDF2-SHA-512` stretched PQ Passphrase via
+ * `HKDF-SHA-256`, domain-separated by `entropyDomain`.
+ */
+export async function deriveVaultKeySuiteFromRawEntropy({
+  ownerId,
+  rootEntropyBytes,
+  networkPassphrase,
+  vaultSlot = 0,
+  entropyDomain = "custom",
+  passphrase,
+  pbkdf2Iterations = DEFAULT_PQ_PBKDF2_ITERATIONS,
+  coldRecoveryHashHex = "",
+  minPassphraseLength = PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
+  deployerAddress = null,
+}) {
+  const netTag = resolveNetworkTag(networkPassphrase);
+  const slot = validateSlot(vaultSlot);
+  const { cleanOwner, cleanDomain } = validateOwnerAndDomain(ownerId, entropyDomain);
+  if (!(rootEntropyBytes instanceof Uint8Array) || rootEntropyBytes.length < 32) {
+    throw new Error("rootEntropyBytes must be a Uint8Array of at least 32 bytes");
+  }
+  if (!Number.isInteger(pbkdf2Iterations) || pbkdf2Iterations < 100_000) {
+    throw new RangeError("pbkdf2Iterations must be an integer >= 100000");
+  }
+  if (typeof passphrase !== "string" || passphrase.length < minPassphraseLength) {
+    throw new Error(`PQ passphrase must be at least ${minPassphraseLength} characters`);
+  }
+
+  const externalColdHashBytes = parseOptionalColdHash(coldRecoveryHashHex);
+  const subtle = getWebCrypto().subtle;
+  const pbkdf2Salt = await sha256Bytes(
+    `mux204:v1:pbkdf2|${netTag}|${cleanOwner}|${cleanDomain}|${slot}`,
+  );
+  const entropyCopy = Uint8Array.from(rootEntropyBytes);
+  const passBytes = TEXT_ENCODER.encode(passphrase);
+
+  let pbkdf2Out = null;
+  let ikm = null;
+
+  try {
+    const basePassKey = await subtle.importKey("raw", passBytes, "PBKDF2", false, ["deriveBits"]);
+    const pbkdf2Bits = await subtle.deriveBits(
+      {
+        name: "PBKDF2",
+        salt: pbkdf2Salt,
+        iterations: pbkdf2Iterations,
+        hash: "SHA-512",
+      },
+      basePassKey,
+      512,
+    );
+    pbkdf2Out = new Uint8Array(pbkdf2Bits);
+    ikm = concatBytes(entropyCopy, pbkdf2Out);
+
+    return await deriveSuiteFromIkm({
+      ikm,
+      hkdfSalt: pbkdf2Salt,
+      cleanOwner,
+      cleanDomain,
+      netTag,
+      networkPassphrase,
+      slot,
+      externalColdHashBytes,
+      deployerAddress,
+    });
+  } finally {
+    zeroizeBuffer(entropyCopy);
+    zeroizeBuffer(passBytes);
+    zeroizeBuffer(pbkdf2Out);
+    zeroizeBuffer(ikm);
+  }
+}
+
+/**
+ * Zero-passphrase post-quantum RAM key derivation for high-entropy symmetric secrets
+ * (e.g., 32-byte W3C WebAuthn PRF `HMAC-SHA-256` output), optionally combined with
+ * `additionalEntropyBytes` (such as a verified Stellar wallet signature) via `HKDF-SHA-256`.
+ *
+ * Caller-supplied `Uint8Array` buffers are copied and never mutated.
+ */
+export async function deriveVaultKeySuiteFromSymmetricEntropy({
+  ownerId,
+  symmetricEntropyBytes,
+  additionalEntropyBytes = null,
+  networkPassphrase,
+  vaultSlot = 0,
+  entropyDomain = ENTROPY_DOMAINS.PASSKEY_PRF,
+  coldRecoveryHashHex = "",
+  deployerAddress = null,
+}) {
+  const netTag = resolveNetworkTag(networkPassphrase);
+  const slot = validateSlot(vaultSlot);
+  const { cleanOwner, cleanDomain } = validateOwnerAndDomain(ownerId, entropyDomain);
+  if (
+    !(symmetricEntropyBytes instanceof Uint8Array) ||
+    symmetricEntropyBytes.length < 32 ||
+    isAllZero(symmetricEntropyBytes)
+  ) {
+    throw new Error("symmetricEntropyBytes must be a non-zero Uint8Array of at least 32 bytes");
+  }
+  if (additionalEntropyBytes != null) {
+    if (
+      !(additionalEntropyBytes instanceof Uint8Array) ||
+      additionalEntropyBytes.length < 32 ||
+      isAllZero(additionalEntropyBytes)
+    ) {
+      throw new Error("additionalEntropyBytes must be a non-zero Uint8Array of at least 32 bytes");
+    }
+  }
+
+  const externalColdHashBytes = parseOptionalColdHash(coldRecoveryHashHex);
+  const hkdfSalt = await sha256Bytes(
+    `mux204:v1:sym|${netTag}|${cleanOwner}|${cleanDomain}|${slot}`,
+  );
+  const symCopy = Uint8Array.from(symmetricEntropyBytes);
+  const addCopy = additionalEntropyBytes ? Uint8Array.from(additionalEntropyBytes) : null;
+  let ikm = null;
+
+  try {
+    ikm = addCopy ? concatBytes(addCopy, symCopy) : Uint8Array.from(symCopy);
+    return await deriveSuiteFromIkm({
+      ikm,
+      hkdfSalt,
+      cleanOwner,
+      cleanDomain,
+      netTag,
+      networkPassphrase,
+      slot,
+      externalColdHashBytes,
+      deployerAddress,
+    });
+  } finally {
+    zeroizeBuffer(symCopy);
+    zeroizeBuffer(addCopy);
+    zeroizeBuffer(ikm);
+  }
+}
+
+/**
+ * Dual-factor zero-passphrase RAM key derivation combining a verified SEP-0053
+ * signature with a 32-byte WebAuthn PRF output (`HMAC-SHA-256`).
+ */
+export async function deriveVaultKeySuiteFromSep53AndPrf({
+  walletAddress,
+  networkPassphrase,
+  vaultSlot = 0,
+  sep53Signature,
+  signerAddress,
+  prfOutputBytes,
+  coldRecoveryHashHex = "",
+}) {
+  const challenge = buildPqDerivationChallenge({ networkPassphrase, walletAddress, vaultSlot });
+  const sig64 = canonicalizeSep53Signature({
+    signedMessage: sep53Signature,
+    signerAddress,
+    walletAddress,
+    challenge,
+  });
+  try {
+    const suite = await deriveVaultKeySuiteFromSymmetricEntropy({
+      ownerId: walletAddress,
+      symmetricEntropyBytes: prfOutputBytes,
+      additionalEntropyBytes: sig64,
+      networkPassphrase,
+      vaultSlot,
+      entropyDomain: ENTROPY_DOMAINS.SEP53_PRF,
+      coldRecoveryHashHex,
+      deployerAddress: walletAddress,
+    });
+    return { ...suite, challenge };
+  } finally {
+    zeroizeBuffer(sig64);
+  }
+}
+
+/**
+ * Dual-factor zero-passphrase RAM key derivation combining a verified unbroadcastable
+ * `manageData` signature with a 32-byte WebAuthn PRF output (`HMAC-SHA-256`).
+ */
+export async function deriveVaultKeySuiteFromManageDataAndPrf({
+  walletAddress,
+  networkPassphrase,
+  vaultSlot = 0,
+  signedTxXdr,
+  prfOutputBytes,
+  coldRecoveryHashHex = "",
+}) {
+  const expected = await buildManageDataEntropyTx({ walletAddress, networkPassphrase, vaultSlot });
+  const sig64 = verifyManageDataEntropySignature({
+    signedTxXdr,
+    expectedTxHash: expected.txHash,
+    walletAddress,
+    networkPassphrase,
+  });
+  try {
+    const suite = await deriveVaultKeySuiteFromSymmetricEntropy({
+      ownerId: walletAddress,
+      symmetricEntropyBytes: prfOutputBytes,
+      additionalEntropyBytes: sig64,
+      networkPassphrase,
+      vaultSlot,
+      entropyDomain: ENTROPY_DOMAINS.MANAGE_DATA_PRF,
+      coldRecoveryHashHex,
+      deployerAddress: walletAddress,
+    });
+    return { ...suite, challenge: expected.challenge };
+  } finally {
+    zeroizeBuffer(sig64);
   }
 }
 

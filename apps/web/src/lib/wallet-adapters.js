@@ -8,7 +8,9 @@ import {
   buildManageDataEntropyTx,
   buildPqDerivationChallenge,
   deriveVaultKeySuiteFromEntropy,
+  deriveVaultKeySuiteFromManageDataAndPrf,
   deriveVaultKeySuiteFromManageDataTx,
+  deriveVaultKeySuiteFromSep53AndPrf,
 } from "@mux204/sdk";
 
 /**
@@ -138,6 +140,25 @@ export const varialAdapter = {
     });
   },
 
+  async deriveSuiteWithPrf({ address, networkPassphrase, vaultSlot, prfOutputBytes, coldRecoveryHashHex = "" }) {
+    const challenge = buildPqDerivationChallenge({
+      networkPassphrase,
+      walletAddress: address,
+      vaultSlot,
+    });
+    const signed = await freighterApi.signMessage(challenge, { address });
+    unwrapFreighterError(signed, "Varial / Freighter cancelled SEP-0053 message signing");
+    return deriveVaultKeySuiteFromSep53AndPrf({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+      sep53Signature: signed?.signedMessage,
+      signerAddress: signed?.signerAddress,
+      prfOutputBytes,
+      coldRecoveryHashHex,
+    });
+  },
+
   async signL1FeeTx(unsignedXdr, { networkPassphrase, sourceAddress }) {
     const res = await freighterApi.signTransaction(unsignedXdr, {
       networkPassphrase,
@@ -225,6 +246,32 @@ export const lobstrAdapter = {
       vaultSlot,
       signedTxXdr,
       passphrase,
+      coldRecoveryHashHex,
+    });
+  },
+
+  async deriveSuiteWithPrf({ address, networkPassphrase, vaultSlot, prfOutputBytes, coldRecoveryHashHex = "" }) {
+    const challengeTx = await buildManageDataEntropyTx({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+    });
+    let signedTxXdr;
+    try {
+      signedTxXdr = await lobstrSignTransaction(challengeTx.txXdr);
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? `LOBSTR Signer cancelled or failed: ${err.message}`
+          : "LOBSTR Signer cancelled challenge signing",
+      );
+    }
+    return deriveVaultKeySuiteFromManageDataAndPrf({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+      signedTxXdr,
+      prfOutputBytes,
       coldRecoveryHashHex,
     });
   },

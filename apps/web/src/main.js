@@ -7,6 +7,13 @@ import { renderWalletVaultHtml } from "./components/wallet-vault.js";
 import { renderWRibbonHtml } from "./components/w-ribbon.js";
 import { getWalletAdapter, isFramedUnsafe } from "./lib/wallet-adapters.js";
 import {
+  clearSavedPrfCredentialId,
+  getSavedPrfCredentialId,
+  isIpLiteralHost,
+  registerPrfPasskey,
+  unlockWithPrfPasskey,
+} from "./lib/webauthn-prf.js";
+import {
   checkVaultDeployedOnChain,
   getCanonicalSacs,
   getNetworkPassphrase,
@@ -120,6 +127,10 @@ const walletState = {
   busy: null,
   error: null,
   notice: null,
+  rpHost: typeof window !== "undefined" ? String(window.location.hostname || "") : "",
+  rpIsIpLiteral: typeof window !== "undefined" ? isIpLiteralHost(window.location.hostname) : false,
+  savedPrfCredId: "",
+  passphraseFallbackOpen: false,
   coldHashDraft: "",
   opXlmPerTx: "5",
   opXlmDaily: "20",
@@ -177,6 +188,16 @@ function bumpWalletIdleTimer() {
   }, WALLET_IDLE_MS);
 }
 
+function getWalletNetworkTag() {
+  return walletState.network === "mainnet" ? "PUBLIC" : "TESTNET";
+}
+
+function syncSavedPrfCred() {
+  walletState.savedPrfCredId = walletState.walletAddress
+    ? getSavedPrfCredentialId(getWalletNetworkTag(), walletState.walletAddress)
+    : "";
+}
+
 function disconnectWallet() {
   zeroizeWalletSuite(null);
   _walletSeqMap = new Map();
@@ -190,6 +211,8 @@ function disconnectWallet() {
   walletState.snapshotError = null;
   walletState.pendingDeposits = [];
   walletState.depositsScanned = false;
+  walletState.savedPrfCredId = "";
+  walletState.passphraseFallbackOpen = false;
   walletState.coldHashDraft = "";
   walletState.error = null;
   walletState.notice = "Wallet disconnected and RAM buffers zeroized.";
@@ -1256,6 +1279,7 @@ async function assertActiveWalletConsistency(adapter, { checkAddress = true } = 
       walletState.snapshotError = null;
       walletState.pendingDeposits = [];
       walletState.depositsScanned = false;
+      syncSavedPrfCred();
       refreshWalletVaultSnapshot().catch(() => {});
       throw new Error(
         "Active wallet account changed in extension — RAM PQ keys were zeroized. Unlock with the active account before signing.",
@@ -1308,8 +1332,75 @@ async function handleWalletConnect(adapterId) {
     walletState.wdTo = conn.address;
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
+    syncSavedPrfCred();
     await syncWalletNetworkCheck(adapter);
     await refreshWalletVaultSnapshot();
+  });
+}
+
+async function handleWalletUnlockPrf(mode = "auto") {
+  const adapter = getWalletAdapter(walletState.adapterId);
+  if (!adapter || !walletState.walletAddress) return;
+  const coldHash = walletState.coldHashDraft.trim();
+  await runWalletBusy("wallet-unlock-prf", async () => {
+    let prfBytes = null;
+    try {
+      await assertActiveWalletConsistency(adapter);
+      if (typeof adapter.deriveSuiteWithPrf !== "function") {
+        throw new Error(`${adapter.name} does not support WebAuthn PRF dual-factor unlock.`);
+      }
+      const networkPassphrase = getNetworkPassphrase(walletState.network);
+      const networkTag = getWalletNetworkTag();
+      const shouldRegister =
+        mode === "register" || (mode === "auto" && !walletState.savedPrfCredId);
+      const prfRes = shouldRegister
+        ? await registerPrfPasskey({
+            walletAddress: walletState.walletAddress,
+            networkTag,
+            vaultSlot: walletState.vaultSlot,
+          })
+        : await unlockWithPrfPasskey({
+            walletAddress: walletState.walletAddress,
+            networkTag,
+            vaultSlot: walletState.vaultSlot,
+            credentialIdB64u: mode === "existing" ? "" : walletState.savedPrfCredId,
+          });
+      prfBytes = prfRes.prfOutputBytes;
+      walletState.savedPrfCredId = prfRes.credentialIdB64u;
+      const suite = await adapter.deriveSuiteWithPrf({
+        address: walletState.walletAddress,
+        networkPassphrase,
+        vaultSlot: walletState.vaultSlot,
+        prfOutputBytes: prfBytes,
+        coldRecoveryHashHex: coldHash,
+      });
+      zeroizeWalletSuite(null);
+      walletState.suite = suite;
+      walletState.predictedVaultId = suite.vaultId || walletState.predictedVaultId;
+      if (walletState.snapshot?.wasmHashHex) {
+        const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
+        walletState.keyCheck = await verifyDerivedSuiteOnChain(rpcServer, {
+          vaultId: walletState.predictedVaultId,
+          network: walletState.network,
+          pq65Hash: suite.pq65Hash,
+          edSovPk32: suite.edSovPk32,
+          opPq44Id: suite.opPq44Id,
+        });
+      }
+      walletState.notice =
+        "PQ key suite derived in volatile RAM via WebAuthn PRF (zero passphrase, zero files).";
+    } catch (err) {
+      if (
+        err?.code === "PRF_UNSUPPORTED" ||
+        err?.name === "NotSupportedError" ||
+        err?.name === "SecurityError"
+      ) {
+        walletState.passphraseFallbackOpen = true;
+      }
+      throw err;
+    } finally {
+      if (prfBytes instanceof Uint8Array) prfBytes.fill(0);
+    }
   });
 }
 
@@ -1388,6 +1479,7 @@ function renderWalletTab() {
     walletState.depositsScanned = false;
     walletState.snapshot = null;
     walletState.snapshotError = null;
+    syncSavedPrfCred();
     const adapter = getWalletAdapter(walletState.adapterId);
     if (adapter && walletState.walletAddress) {
       await syncWalletNetworkCheck(adapter);
@@ -1415,6 +1507,24 @@ function renderWalletTab() {
 
   document.getElementById("wallet-cold-hash")?.addEventListener("input", (evt) => {
     walletState.coldHashDraft = evt.target.value;
+  });
+  document.getElementById("btn-wallet-unlock-prf")?.addEventListener("click", () => {
+    handleWalletUnlockPrf("auto");
+  });
+  document.getElementById("btn-wallet-register-prf")?.addEventListener("click", () => {
+    handleWalletUnlockPrf("register");
+  });
+  document.getElementById("btn-wallet-use-existing-prf")?.addEventListener("click", () => {
+    handleWalletUnlockPrf("existing");
+  });
+  document.getElementById("btn-wallet-clear-prf")?.addEventListener("click", () => {
+    clearSavedPrfCredentialId(getWalletNetworkTag(), walletState.walletAddress);
+    walletState.savedPrfCredId = "";
+    walletState.notice = "Saved public passkey credential ID removed from this browser.";
+    renderWalletTab();
+  });
+  document.getElementById("wallet-passphrase-fallback")?.addEventListener("toggle", (evt) => {
+    walletState.passphraseFallbackOpen = Boolean(evt.target.open);
   });
   document.getElementById("wallet-unlock-form")?.addEventListener("submit", (evt) => {
     evt.preventDefault();

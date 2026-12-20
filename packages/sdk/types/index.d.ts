@@ -233,6 +233,9 @@ export const DEFAULT_PQ_PBKDF2_ITERATIONS: number;
 export const ENTROPY_DOMAINS: Readonly<{
   SEP53: "sep53";
   MANAGE_DATA_V1: "manage-data-v1";
+  PASSKEY_PRF: "passkey-prf";
+  SEP53_PRF: "sep53-prf";
+  MANAGE_DATA_PRF: "manage-data-prf";
 }>;
 
 export type WalletChainKind = "stellar" | "evm" | "solana" | "passkey" | "custom";
@@ -249,6 +252,13 @@ export interface Mux204WalletAdapter {
     networkPassphrase: string;
     vaultSlot: number;
     passphrase: string;
+    coldRecoveryHashHex?: string;
+  }): Promise<DerivedVaultKeySuite>;
+  deriveSuiteWithPrf?(opts: {
+    address: string;
+    networkPassphrase: string;
+    vaultSlot: number;
+    prfOutputBytes: Uint8Array;
     coldRecoveryHashHex?: string;
   }): Promise<DerivedVaultKeySuite>;
   signL1FeeTx?: SignFeePayerTx;
@@ -367,4 +377,34 @@ export function deriveVaultKeySuiteFromManageDataTx(opts: {
   pbkdf2Iterations?: number;
   coldRecoveryHashHex?: string;
   minPassphraseLength?: number;
+}): Promise<DerivedVaultKeySuite>;
+
+export function deriveVaultKeySuiteFromSymmetricEntropy(opts: {
+  ownerId: string;
+  symmetricEntropyBytes: Uint8Array;
+  additionalEntropyBytes?: Uint8Array | null;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  entropyDomain?: string;
+  coldRecoveryHashHex?: string;
+  deployerAddress?: string | null;
+}): Promise<DerivedVaultKeySuite>;
+
+export function deriveVaultKeySuiteFromSep53AndPrf(opts: {
+  walletAddress: string;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  sep53Signature: string | Uint8Array | { type: "Buffer"; data: number[] };
+  signerAddress?: string;
+  prfOutputBytes: Uint8Array;
+  coldRecoveryHashHex?: string;
+}): Promise<DerivedVaultKeySuite>;
+
+export function deriveVaultKeySuiteFromManageDataAndPrf(opts: {
+  walletAddress: string;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  signedTxXdr: string;
+  prfOutputBytes: Uint8Array;
+  coldRecoveryHashHex?: string;
 }): Promise<DerivedVaultKeySuite>;

@@ -9,8 +9,11 @@ import {
   bytesToHex,
   canonicalizeSep53Signature,
   deriveVaultKeySuiteFromEntropy,
+  deriveVaultKeySuiteFromManageDataAndPrf,
   deriveVaultKeySuiteFromManageDataTx,
   deriveVaultKeySuiteFromRawEntropy,
+  deriveVaultKeySuiteFromSep53AndPrf,
+  deriveVaultKeySuiteFromSymmetricEntropy,
   deriveVaultSalt,
   predictVaultContractId,
   submitOperations,
@@ -442,4 +445,129 @@ test("deriveVaultKeySuiteFromRawEntropy rejects delimiter chars in entropyDomain
       /ownerId/,
     );
   }
+});
+
+test("derive.js: symmetric / WebAuthn PRF zero-passphrase derivation is deterministic, domain-isolated, non-mutating, and zeroizes cleanly", async () => {
+  const kp = Keypair.random();
+  const prf32 = new Uint8Array(32).map((_, i) => (i * 13 + 7) & 0xff);
+  const prfSnapshot = Uint8Array.from(prf32);
+  const extra32 = new Uint8Array(32).fill(0xab);
+
+  // Rejects short or all-zero symmetric / additional entropy
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromSymmetricEntropy({
+        ownerId: kp.publicKey(),
+        symmetricEntropyBytes: new Uint8Array(16).fill(1),
+        networkPassphrase: Networks.PUBLIC,
+      }),
+    /non-zero Uint8Array of at least 32 bytes/,
+  );
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromSymmetricEntropy({
+        ownerId: kp.publicKey(),
+        symmetricEntropyBytes: new Uint8Array(32),
+        networkPassphrase: Networks.PUBLIC,
+      }),
+    /non-zero Uint8Array of at least 32 bytes/,
+  );
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromSymmetricEntropy({
+        ownerId: kp.publicKey(),
+        symmetricEntropyBytes: prf32,
+        additionalEntropyBytes: new Uint8Array(32),
+        networkPassphrase: Networks.PUBLIC,
+      }),
+    /additionalEntropyBytes/,
+  );
+
+  // Standalone symmetric derivation is deterministic and non-mutating
+  const symA = await deriveVaultKeySuiteFromSymmetricEntropy({
+    ownerId: kp.publicKey(),
+    symmetricEntropyBytes: prf32,
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    deployerAddress: kp.publicKey(),
+  });
+  const symB = await deriveVaultKeySuiteFromSymmetricEntropy({
+    ownerId: kp.publicKey(),
+    symmetricEntropyBytes: prf32,
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    deployerAddress: kp.publicKey(),
+  });
+  assert.equal(symA.entropyDomain, ENTROPY_DOMAINS.PASSKEY_PRF);
+  assert.equal(symA.pq65HashHex, symB.pq65HashHex);
+  assert.equal(symA.vaultId, symB.vaultId);
+  assert.deepEqual(prf32, prfSnapshot);
+
+  // SEP-0053 + PRF and manageData + PRF are strictly domain-separated from each other and passphrase mode
+  const challenge = buildPqDerivationChallenge({
+    networkPassphrase: Networks.PUBLIC,
+    walletAddress: kp.publicKey(),
+    vaultSlot: 0,
+  });
+  const sep53SigB64 = Buffer.from(kp.signMessage(challenge)).toString("base64");
+  const sep53PrfSuite = await deriveVaultKeySuiteFromSep53AndPrf({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    sep53Signature: sep53SigB64,
+    prfOutputBytes: prf32,
+  });
+  const builtMd = await buildManageDataEntropyTx({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+  });
+  builtMd.tx.sign(kp);
+  const mdPrfSuite = await deriveVaultKeySuiteFromManageDataAndPrf({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    signedTxXdr: builtMd.tx.toXDR("base64"),
+    prfOutputBytes: prf32,
+  });
+  const passSuite = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    sep53Signature: sep53SigB64,
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+  const symWithExtra = await deriveVaultKeySuiteFromSymmetricEntropy({
+    ownerId: kp.publicKey(),
+    symmetricEntropyBytes: prf32,
+    additionalEntropyBytes: extra32,
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+  });
+
+  assert.equal(sep53PrfSuite.entropyDomain, ENTROPY_DOMAINS.SEP53_PRF);
+  assert.equal(mdPrfSuite.entropyDomain, ENTROPY_DOMAINS.MANAGE_DATA_PRF);
+  assert.equal(sep53PrfSuite.vaultId, symA.vaultId);
+  assert.equal(mdPrfSuite.vaultId, symA.vaultId);
+  const distinctHashes = new Set([
+    symA.pq65HashHex,
+    sep53PrfSuite.pq65HashHex,
+    mdPrfSuite.pq65HashHex,
+    passSuite.pq65HashHex,
+    symWithExtra.pq65HashHex,
+  ]);
+  assert.equal(distinctHashes.size, 5);
+  assert.deepEqual(prf32, prfSnapshot);
+
+  // zeroize() wipes all secret buffers
+  symA.zeroize();
+  assert.equal(symA.pq65.secretKey.every((b) => b === 0), true);
+  assert.equal(symA.pq44.secretKey.every((b) => b === 0), true);
+  assert.equal(symA.cold87.secretKey.every((b) => b === 0), true);
+  symB.zeroize();
+  sep53PrfSuite.zeroize();
+  mdPrfSuite.zeroize();
+  passSuite.zeroize();
+  symWithExtra.zeroize();
 });

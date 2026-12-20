@@ -167,51 +167,95 @@ export function renderWalletVaultHtml(w) {
       <div class="step-card">
         <div class="step-card-header">
           <div>
-            <span class="step-tag">STEP 2 • DUAL-FACTOR RAM KEY DERIVATION</span>
+            <span class="step-tag">STEP 2 • ZERO-PASSPHRASE RAM KEY DERIVATION</span>
             <h3>Unlock Post-Quantum Keys in RAM</h3>
           </div>
-          <span class="badge badge-neutral">PBKDF2-SHA-512 + HKDF</span>
+          <span class="badge badge-emerald">WebAuthn PRF + HKDF</span>
         </div>
         <div class="callout">
-          <strong>Q-Day Security Notice:</strong> Post-Q-Day, classical Ed25519 is assumed broken —
-          your <strong>PQ Passphrase</strong> (<code>&gt;= 12</code> chars) is your sole
-          quantum-resistant secret. It is never stored or transmitted; re-enter it with the same
-          wallet, network, and slot anywhere to recover your keys.
+          <strong>Why Zero Passphrase Works Post-Q-Day:</strong> WebAuthn <code>PRF</code> computes
+          a 256-bit hardware <code>HMAC-SHA-256</code> secret inside your authenticator and mixes it
+          with your wallet signature via <code>HKDF-SHA-256</code>. Unlike classical
+          <code>CAP-51</code> (<code>secp256r1</code>) login signatures, no PRF secret ever goes
+          on-chain — zero passwords to memorize or get phished.
         </div>
-        <form id="wallet-unlock-form" class="wallet-form-grid">
-          <div class="field-group">
-            <label for="wallet-pq-passphrase">Vault PQ Passphrase (min 12 characters)</label>
-            <input
-              id="wallet-pq-passphrase"
-              type="password"
-              autocomplete="off"
-              minlength="12"
-              required
-              placeholder="Use a strong diceware or password-manager phrase"
-            />
-          </div>
+        <p class="muted-text">
+          Passkeys bind to this origin (<code>rpId = ${escapeHtml(w.rpHost || "this domain")}</code>);
+          for real Mainnet funds, attach an offline <code>ML-DSA-87</code> Cold Recovery Hash
+          (<code>npm run vault:ops -- keygen-cold</code>) so funds never depend on any domain.
           ${
-            !vaultExists
-              ? `
-                <div class="field-group">
-                  <label for="wallet-cold-hash">Optional External ML-DSA-87 Cold Recovery Hash (64 hex)</label>
-                  <input
-                    id="wallet-cold-hash"
-                    type="text"
-                    autocomplete="off"
-                    placeholder="Leave blank to derive in RAM from wallet + PQ Passphrase"
-                    value="${escapeHtml(w.coldHashDraft || "")}"
-                  />
-                </div>
-              `
+            w.rpIsIpLiteral
+              ? `<strong>Note:</strong> Open <code>http://localhost:4173</code> instead of raw IP <code>${escapeHtml(w.rpHost)}</code> to enable WebAuthn Passkeys locally.`
               : ""
           }
-          <div class="btn-cluster">
-            <button type="submit" class="btn btn-primary" ${unlockBlocked ? "disabled" : ""}>
-              ${w.busy === "wallet-unlock" ? "Deriving in RAM…" : "Sign Challenge & Unlock PQ Suite"}
-            </button>
+        </p>
+        ${
+          !vaultExists
+            ? `
+              <div class="field-group">
+                <label for="wallet-cold-hash">Optional External ML-DSA-87 Cold Recovery Hash (64 hex)</label>
+                <input
+                  id="wallet-cold-hash"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Leave blank to derive in RAM from your unlock factor"
+                  value="${escapeHtml(w.coldHashDraft || "")}"
+                />
+              </div>
+            `
+            : ""
+        }
+        <div class="btn-cluster">
+          ${
+            w.savedPrfCredId
+              ? `
+                <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${unlockBlocked ? "disabled" : ""}>
+                  ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock with Passkey (Zero Passphrase)"}
+                </button>
+                <button id="btn-wallet-register-prf" type="button" class="btn btn-secondary" ${unlockBlocked ? "disabled" : ""}>
+                  Create New Passkey
+                </button>
+                <button id="btn-wallet-clear-prf" type="button" class="btn btn-secondary" ${w.busy ? "disabled" : ""}>
+                  Forget Saved Passkey ID
+                </button>
+              `
+              : `
+                <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${unlockBlocked ? "disabled" : ""}>
+                  ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock / Create Passkey (Zero Passphrase)"}
+                </button>
+                <button id="btn-wallet-use-existing-prf" type="button" class="btn btn-secondary" ${unlockBlocked ? "disabled" : ""}>
+                  Use Existing Passkey
+                </button>
+              `
+          }
+        </div>
+        <details class="witness-details" id="wallet-passphrase-fallback" ${w.passphraseFallbackOpen ? "open" : ""}>
+          <summary>No Passkey PRF / Cross-Domain Portable Fallback (PQ Passphrase)</summary>
+          <div class="callout">
+            <strong>Portable Fallback Notice:</strong> Post-Q-Day, classical Ed25519 is assumed broken
+            — in Passphrase mode, your <strong>PQ Passphrase</strong> (<code>&gt;= 12</code> chars)
+            is your sole quantum-resistant factor. It is never stored or transmitted; re-enter it
+            with the same wallet, network, and slot anywhere to recover your keys.
           </div>
-        </form>
+          <form id="wallet-unlock-form" class="wallet-form-grid">
+            <div class="field-group">
+              <label for="wallet-pq-passphrase">Vault PQ Passphrase (min 12 characters)</label>
+              <input
+                id="wallet-pq-passphrase"
+                type="password"
+                autocomplete="off"
+                minlength="12"
+                required
+                placeholder="Use a strong diceware or password-manager phrase"
+              />
+            </div>
+            <div class="btn-cluster">
+              <button type="submit" class="btn btn-secondary" ${unlockBlocked ? "disabled" : ""}>
+                ${w.busy === "wallet-unlock" ? "Deriving in RAM…" : "Sign Challenge & Unlock with Passphrase"}
+              </button>
+            </div>
+          </form>
+        </details>
       </div>
     `
     : renderUnlockedWorkspaceHtml(w, signingBlocked || wasmMismatch, vaultExists);

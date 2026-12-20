@@ -23,8 +23,8 @@ function renderWalletBannerHtml(w) {
       <div class="callout callout-crimson" role="alert">
         <strong>MAINNET MODE — UNAUDITED PROTOTYPE:</strong>
         Use only small working amounts you can afford to risk. Your keys are derived solely in
-        browser RAM from your wallet signature + PQ Passphrase (never stored in files or
-        <code>localStorage</code>).
+        browser RAM from your wallet signature + Passkey PRF (or optional PQ Passphrase) — never
+        stored in files or <code>localStorage</code>.
       </div>
     `);
   }

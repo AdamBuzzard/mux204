@@ -1391,9 +1391,22 @@ async function handleReconcile(opts, vaultSecrets, secretTracker) {
         : latestLedger - Math.max(1, Math.floor(opts.lookbackLedgers));
     const clampedStart = Math.max(oldestLedger, Math.min(requestedStart, latestLedger));
 
+    const hasMoreEventPages = (res, prevCursor, fallbackLatestLedger) => {
+      const nextCursor = res?.cursor;
+      if (!nextCursor || nextCursor === prevCursor) return false;
+      const pageEvents = res?.events ?? [];
+      if (pageEvents.length >= 100) return true;
+      if (/^\d+-/.test(String(nextCursor))) {
+        const cursorLedger = BigInt(String(nextCursor).split("-")[0]) >> 32n;
+        const targetLatest = BigInt(res?.latestLedger ?? fallbackLatestLedger ?? 0);
+        return cursorLedger < targetLatest;
+      }
+      return false;
+    };
+
     const rawEvents = [];
     let cursor = null;
-    for (let page = 0; page < 10; page++) {
+    for (let page = 0; page < 20; page++) {
       const req = {
         filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
         limit: 100,
@@ -1402,7 +1415,7 @@ async function handleReconcile(opts, vaultSecrets, secretTracker) {
       const eventsRes = await server.getEvents(req);
       const pageEvents = eventsRes.events ?? [];
       rawEvents.push(...pageEvents);
-      if (pageEvents.length < 100 || !eventsRes.cursor) break;
+      if (!hasMoreEventPages(eventsRes, cursor, latestLedger)) break;
       cursor = eventsRes.cursor;
     }
     const parsed = await parseCap67DepositEvents(rawEvents, {

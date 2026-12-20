@@ -601,6 +601,19 @@ export async function walletDepositToW(
   return { ...res, wAddress, sacId };
 }
 
+function hasMoreEventPages(res, prevCursor, fallbackLatestLedger) {
+  const nextCursor = res?.cursor;
+  if (!nextCursor || nextCursor === prevCursor) return false;
+  const pageEvents = res?.events ?? [];
+  if (pageEvents.length >= 100) return true;
+  if (/^\d+-/.test(String(nextCursor))) {
+    const cursorLedger = BigInt(String(nextCursor).split("-")[0]) >> 32n;
+    const targetLatest = BigInt(res?.latestLedger ?? fallbackLatestLedger ?? 0);
+    return cursorLedger < targetLatest;
+  }
+  return false;
+}
+
 export async function walletScanUnattributedDeposits(server, { vaultId, network }) {
   const networkPassphrase = getNetworkPassphrase(network);
   const sacs = getCanonicalSacs(network);
@@ -616,7 +629,7 @@ export async function walletScanUnattributedDeposits(server, { vaultId, network 
 
   const rawEvents = [];
   let cursor = null;
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < 20; page++) {
     const req = {
       filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
       limit: 100,
@@ -625,7 +638,7 @@ export async function walletScanUnattributedDeposits(server, { vaultId, network 
     const res = await server.getEvents(req);
     const pageEvents = res.events ?? [];
     rawEvents.push(...pageEvents);
-    if (pageEvents.length < 100 || !res.cursor) break;
+    if (!hasMoreEventPages(res, cursor, latest)) break;
     cursor = res.cursor;
   }
 

@@ -47,7 +47,7 @@ const MAX_CONTRACT_BYTES = 131072;
 const PROOF_TRANSACTIONS = [
   {
     id: "deploy",
-    label: "Deploy hardened mux204.wasm",
+    label: "Deploy verified mux204.wasm",
     hash: "7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d",
   },
   {
@@ -84,19 +84,19 @@ const PROOF_TRANSACTIONS = [
   },
   {
     id: "4b",
-    label: "1-Tx Q-Day Lockdown (activate_pq_only_mode)",
+    label: "One-way PQ-only mode (activate_pq_only_mode)",
     hash: "49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7",
     expectedFeeStroops: 16218,
   },
   {
     id: "6a",
-    label: "Post-lockdown OperatorMlDsa44 XLM",
+    label: "PQ-only OperatorMlDsa44 XLM",
     hash: "d4af289839c7262334ceba26c4825f6acac9bcf510cf31dfe38312d3c971a020",
     expectedFeeStroops: 893921,
   },
   {
     id: "6b",
-    label: "Post-lockdown OperatorMlDsa44 TUSD",
+    label: "PQ-only OperatorMlDsa44 TUSD",
     hash: "ae4cffcb285f68f63bc49c7302bc8962bdd776dbcdb20d012b58fc8b5c83b93a",
     expectedFeeStroops: 894145,
   },

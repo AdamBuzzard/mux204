@@ -82,7 +82,7 @@ jobs:
       - name: Run keystore & gas-relayer security tests
         run: npm run test:ops
 
-      - name: Build Q-Day Treasury Terminal web bundle
+      - name: Build mux204 web bundle
         run: npm run build:web
 
       - name: Verify static bundle and pinned mux204.wasm SHA-256

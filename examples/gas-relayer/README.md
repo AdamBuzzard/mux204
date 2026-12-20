@@ -1,12 +1,12 @@
 # Least-Privilege Stateless Fee-Payer Relayer (`mux204`)
 
-> **Prototype notice:** Unaudited reference code provided as-is with no SLA; use only with a small dedicated gas-float account.
+> **Prototype notice:** Unaudited reference code provided as-is with no SLA; use only with a small dedicated XLM fee-float account.
 
-Under Stellar Protocol 30 (`CAP-0087`), `ML-DSA` authorization runs inside `mux204::__check_auth`, while outer Layer-1 transaction envelopes require a classical Ed25519 fee-payer. This optional Cloudflare Worker keeps that gas-only Ed25519 key off developer laptops and inside a serverless secret store holding only a small XLM float (`5–10 XLM`).
+Under Stellar Protocol 30 (`CAP-0087`), `ML-DSA` authorization runs inside `mux204::__check_auth`, while outer Layer-1 transaction envelopes require a classical Ed25519 fee-payer. This optional Cloudflare Worker keeps that fee-only Ed25519 key off developer laptops and inside a serverless secret store holding only a small XLM float (`5–10 XLM`).
 
 ## Enforced Security Invariants
 
-- **Zero `SOURCE_ACCOUNT` & Strict Vault Auth Allowlist:** Requires at least one `sorobanCredentialsAddress` authorization entry strictly targeting `ALLOWED_VAULT_IDS` and rejects `sorobanCredentialsSourceAccount`, empty auth arrays, and any unknown credential types so callers can never spend the relayer's gas float inside Soroban.
+- **Zero `SOURCE_ACCOUNT` & Strict Vault Auth Allowlist:** Requires at least one `sorobanCredentialsAddress` authorization entry strictly targeting `ALLOWED_VAULT_IDS` and rejects `sorobanCredentialsSourceAccount`, empty auth arrays, and any unknown credential types so callers can never spend the relayer's XLM fee float inside Soroban.
 - **Vault Contract Allowlist:** Accepts strictly single `invokeContract` operations targeting `ALLOWED_VAULT_IDS` with matching `op.source` (when set).
 - **Hard Fee Cap, Finite Bounds & Unsigned Envelope Check:** Rejects `FeeBumpTransaction`, multi-op transactions, pre-signed envelopes, missing/expired/inverted/infinite `timeBounds` (`> 600s`), mismatched `sourceAccount`, and fees above `MAX_TOTAL_FEE_STROOPS`.
 - **Mandatory Bearer Auth & Body Limits (Fail-Closed):** Requires `RELAYER_AUTH_TOKEN` (`>= 32` characters, verified with SHA-256 + `timingSafeEqual`), `Content-Type: application/json` (`415`), and streaming `256 KiB` body cap (`413`) before ever decoding `FEE_PAYER_SECRET`. `GET /health` exposes only public metadata (set optional `RELAYER_PUBLIC_KEY` to avoid loading `FEE_PAYER_SECRET` on health probes).
@@ -30,9 +30,9 @@ npx wrangler deploy --config "$HOME/.config/mux204/relayer/wrangler.toml"
 ## Production Hardening
 
 - Bind a Custom Domain behind Cloudflare WAF / Access and set `workers_dev = false` (plus `preview_urls = false`).
-- Uncomment `[[ratelimits]]` (`RELAY_RATE_LIMITER`) to throttle Bearer brute-force and gas-float drain attempts at the edge (`429`).
+- Uncomment `[[ratelimits]]` (`RELAY_RATE_LIMITER`) to throttle Bearer brute-force and XLM fee-float drain attempts at the edge (`429`).
 - If `STELLAR_RPC_URL` contains a paid provider API key, remove it from `[vars]` and store it via `wrangler secret put STELLAR_RPC_URL`.
-- Rotate `RELAYER_AUTH_TOKEN` periodically and keep only a minimal XLM gas float on the relayer account.
+- Rotate `RELAYER_AUTH_TOKEN` periodically and keep only a minimal XLM fee float on the relayer account.
 
 ## Use With `vault-ops`
 

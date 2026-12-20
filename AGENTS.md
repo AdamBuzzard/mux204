@@ -16,6 +16,14 @@ Operational rules for coding agents and maintainers working in `mux204`.
 - Stellar CLI: `>= 30.0.1` (`soroban-sdk v30.0.0` mandates `stellar contract build` for spec shaking; raw `cargo build --target wasm32v1-none` exits non-zero without `STELLAR_CLI_VERSION`)
 - Node.js: `>= 22.12.0` (required by `@stellar/stellar-sdk@^17.5.0`)
 
+## How to run
+
+- **Prerequisites:** `Node.js >= 22.12.0` (`Rust 1.93.0` + `Stellar CLI 30.0.1` only if rebuilding `mux204.wasm`).
+- **Setup:** `npm install`
+- **Start the demo (one command):** `npm run dev:web` (`http://localhost:4173`; Light mode default)
+- **Environment variables (optional, no secrets required):** `VITE_STELLAR_RPC_URLS`, `VITE_STELLAR_MAINNET_RPC_URLS`, `STELLAR_RPC_URLS`, `HORIZON_URL`. No `.env` file or secret keys are required to run the demo or verification commands.
+- **Verify:** `npm run verify:proofs`, `npm run test:sdk`, `npm run test:ops`, `npm run typecheck:sdk`, and optional `cargo test --workspace`.
+
 ## Mandatory Verification Commands
 
 ```bash
@@ -44,7 +52,7 @@ npm run verify:proofs
 ## Automated Verification & Discovery
 
 - **Discovery guides:** `apps/web/public/llms.txt` and `apps/web/public/agent-guide.json` (linked from `apps/web/index.html` `<head>`).
-- **Recommended browser workflow:** Open `?mode=demo&view=audit` so all 15 `[data-testid="step-S01".."step-S15"]` entries mount simultaneously, click `[data-testid="btn-run-all"]`, wait for `<main data-suite-status="complete">`, click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`), and parse visible `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`). Raw DOM scripts can also read hidden `#mux204-verification-json-inline` via `textContent`.
+- **Recommended browser workflow:** Open `?mode=demo&view=audit` so all 15 `[data-testid="step-S01".."step-S15"]` entries mount simultaneously, click `[data-testid="btn-run-all"]`, wait for `<main data-suite-status="complete">`, click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`), and parse visible `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`).
 - **Expected rejections:** Steps `S03`, `S07`, `S08`, `S11`, `S12` report `data-step-status="verified-blocked"` (`verified: true`); `S14` reports `passed` with `#6 InvalidSigner` inside its post-recovery diff block.
 
 ## Security & Privacy Hygiene

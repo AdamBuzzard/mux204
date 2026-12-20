@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
-    name: Build & Deploy Q-Day Treasury Terminal
+    name: Build & Deploy mux204 Web App
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.repository.private == false }}
     runs-on: ubuntu-latest
     environment:

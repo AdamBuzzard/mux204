@@ -257,8 +257,6 @@ function syncReportDialogJson() {
   const { json } = getSafeReportPayload();
   const dialogPre = document.getElementById("mux204-verification-json");
   if (dialogPre) dialogPre.textContent = json;
-  const inlinePre = document.getElementById("mux204-verification-json-inline");
-  if (inlinePre) inlinePre.textContent = json;
   return json;
 }
 
@@ -805,7 +803,7 @@ function renderShowroom() {
   const el = document.getElementById("showroom-content");
   if (!el) return;
   const { json } = getSafeReportPayload();
-  el.innerHTML = renderShowroomHtml(appState, json);
+  el.innerHTML = renderShowroomHtml(appState);
   const dialogPre = document.getElementById("mux204-verification-json");
   if (dialogPre) dialogPre.textContent = json;
   syncRootTelemetryAttributes();

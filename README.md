@@ -8,7 +8,34 @@ On Protocol 30, isolated `ml_dsa_65_verify` uses `~2.54M` host CPU (versus `3.00
 
 ---
 
-## Deployed Contracts & Quickstart
+## How to run
+
+- **Prerequisites:** `Node.js >= 22.12.0` (only Node is required below; `Rust 1.93.0` + `Stellar CLI 30.0.1` are only needed if rebuilding `mux204.wasm`).
+- **Environment variables (optional, no secrets required):** `VITE_STELLAR_RPC_URLS` and `VITE_STELLAR_MAINNET_RPC_URLS` (comma-separated browser RPC overrides), plus `STELLAR_RPC_URLS` and `HORIZON_URL` (for `npm run verify:proofs`). **No `.env` file or secret keys are required to run the demo or verification scripts.**
+- **Live URL:** `https://adambuzzard.github.io/mux204/` (served via GitHub Pages once public).
+
+```bash
+# 1. Setup
+git clone https://github.com/AdamBuzzard/mux204.git && cd mux204
+npm install
+
+# 2. One command to start the demo (http://localhost:4173, Light mode default)
+npm run dev:web
+```
+
+Verify proofs and tests (`74` automated checks total: `30` Rust + `25` SDK + `19` ops/security/DAG/WebAuthn):
+
+```bash
+npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & 13 txs (deploy + 12 proofs)
+npm run test:sdk            # Runs 25 offline @mux204/sdk + FIPS 204 cross-test unit tests
+npm run test:ops            # Runs 19 keystore, relayer, DAG, report, and WebAuthn PRF tests
+npm run typecheck:sdk       # Checks strict NodeNext TypeScript definitions against @mux204/sdk
+cargo test --workspace      # Optional: runs 30 Rust contract unit + proptest invariant tests (Rust 1.93.0)
+```
+
+---
+
+## Deployed Contracts
 
 | Artifact | Verified Value |
 | --- | --- |
@@ -19,19 +46,11 @@ On Protocol 30, isolated `ml_dsa_65_verify` uses `~2.54M` host CPU (versus `3.00
 | Sample `W...` (`mux_id = 1042`) | `WBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEAAAAAAAAAAECKWYY` |
 | Compiled WASM (`wasm32v1-none`) | `39,753` bytes (`30.3%` of `131,072` B cap), SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5` |
 
-```bash
-git clone https://github.com/AdamBuzzard/mux204.git && cd mux204
-npm install                 # Requires Node.js >= 22.12 (only Node is needed below unless rebuilding WASM)
-npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & 13 txs (deploy + 12 proofs)
-npm run test:sdk            # Runs offline @mux204/sdk + FIPS 204 cross-test unit suite
-npm run typecheck:sdk       # Checks strict NodeNext TypeScript definitions against @mux204/sdk
-cargo test --workspace      # Optional: runs Rust contract unit + proptest invariant suite (Rust 1.93.0)
-npm run dev:web             # Starts the local web app (http://localhost:4173)
-```
-
 ---
 
-## Integration Example
+## Integration Guide & Example
+
+Full standalone adoption instructions (vault prediction, zero-passphrase WebAuthn `PRF`, `CAP-0084` `W...` checkout, `CAP-0067` event reconciliation, operator limits, and two-pass signing) live in [`docs/INTEGRATION.md`](docs/INTEGRATION.md) and [`packages/sdk/README.md`](packages/sdk/README.md).
 
 `mux204` is built for Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries moving from classic `G...`/`M...` omnibus accounts to Protocol 30 Soroban contracts. `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing on `C...` contracts, and `CAP-0087` runs `ML-DSA` signature verification natively in the host.
 
@@ -131,6 +150,16 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 
 ---
 
+## What Is Unfinished & Protocol 30 Scope
+
+1. **Unaudited prototype:** `mux204` targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has **not** undergone a third-party external security audit.
+2. **Protocol 30 Layer-1 boundary:** Outer fee-payer envelopes, asset issuers, and SCP consensus remain classical Ed25519; treasury principal and policy changes are enforced inside `__check_auth` via NIST FIPS 204 `ML-DSA`.
+3. **Zero mocks on all 13 on-chain Live Demo steps:** Steps `S03` (`CAP-0067` untrusted-SAC allowlist check) and `S15` (`W...` StrKey encoder/decoder) run client-side via `@mux204/sdk` by design; all other 13 steps execute live on Stellar Testnet.
+4. **7-day upgrade timelock (`S12` / Proof `#6e`):** Proves live on-chain `propose_upgrade` and immediate `#37 UpgradeTimelocked` rejection; post-maturity execution after `604,800s` is verified in `cargo test --workspace`.
+5. **Wallet requirements:** `Live Demo` requires zero wallet extension and runs with ephemeral RAM keys funded by Friendbot. `Personal Vault` (`?mode=wallet`) requires a browser Stellar wallet (`Varial`/`Freighter` or `LOBSTR Signer`) plus a WebAuthn `PRF` passkey (or portable PQ passphrase fallback).
+
+---
+
 ## Threat Model & Protocol 30 Boundary
 
 - **Outer Fee-Payer Boundary:** Stellar Layer-1 transaction envelopes and fee-payer accounts remain classical Ed25519 under Protocol 30. **A compromised Ed25519 fee-payer/relayer can spend only its small XLM fee float or temporarily delay relaying (bypassed by submitting through any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`) — it cannot forge `mux204`'s FIPS 204 `ML-DSA` `__check_auth` signature or move treasury principal.**
@@ -142,6 +171,8 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 
 ## Design Records & License
 
+- End-to-End Integration Guide: [`docs/INTEGRATION.md`](docs/INTEGRATION.md)
+- `@mux204/sdk` Reference: [`packages/sdk/README.md`](packages/sdk/README.md)
 - Security Policy & Threat Model: [`SECURITY.md`](SECURITY.md)
 - Telemetry & Proof Matrix: [`docs/SPIKE_RESULTS.md`](docs/SPIKE_RESULTS.md)
 - ADR-001: [`Hybrid AND & 81x Compressed Cold Storage`](docs/adr/001-hybrid-and-and-81x-cold-storage.md)

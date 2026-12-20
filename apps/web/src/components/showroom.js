@@ -675,7 +675,7 @@ function renderAuditSheetHtml(state) {
   `;
 }
 
-export function renderShowroomHtml(state, safeReportJson) {
+export function renderShowroomHtml(state) {
   const doneCount = getCompletedCount(state.stepResults);
   const allDone = doneCount === MISSION_STEPS.length;
   const activeStep =
@@ -761,7 +761,6 @@ export function renderShowroomHtml(state, safeReportJson) {
 
       <div class="showroom-stage">
         ${stageHtml}
-        <pre id="mux204-verification-json-inline" data-mux204-report hidden>${escapeHtml(safeReportJson)}</pre>
       </div>
     </div>
   `;

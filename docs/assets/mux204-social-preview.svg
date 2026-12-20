@@ -16,7 +16,7 @@
 
   <!-- Top eyebrow -->
   <circle cx="82" cy="86" r="6" fill="#10b981" />
-  <text x="102" y="92" fill="#34d399" font-family="DejaVu Sans Mono" font-size="18" font-weight="bold">STELLAR PROTOCOL 30 • CLEAN-ROOM REFERENCE</text>
+  <text x="102" y="92" fill="#34d399" font-family="DejaVu Sans Mono" font-size="18" font-weight="bold">STELLAR PROTOCOL 30 • OPEN-SOURCE REFERENCE</text>
 
   <!-- Left Hero: Mark + Wordmark + Tagline -->
   <g transform="translate(76, 134)">
@@ -29,7 +29,7 @@
 
   <text x="78" y="294" fill="#f4f4f5" font-family="DejaVu Sans, sans-serif" font-size="32" font-weight="bold">Post-Quantum Omnibus Treasury</text>
   <text x="78" y="336" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="22">Zero-rent W... sub-accounts in, FIPS 204 ML-DSA</text>
-  <text x="78" y="366" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="22">Hybrid AND &amp; 1-tx Q-Day Lockdown out.</text>
+  <text x="78" y="366" fill="#a1a1aa" font-family="DejaVu Sans, sans-serif" font-size="22">Hybrid AND &amp; one-way PQ-only mode out.</text>
 
   <!-- Tag pills -->
   <g font-family="DejaVu Sans Mono, monospace" font-size="16" font-weight="bold">

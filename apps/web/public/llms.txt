@@ -24,7 +24,7 @@
 - Run-all trigger: `[data-testid="btn-run-all"]` (cooperative pause: `[data-testid="btn-pause-suite"]`)
 - Checklist toggle: `[data-testid="toggle-audit-sheet"]`
 - Individual steps: `[data-testid="step-S01"]` through `[data-testid="step-S15"]` (in `?mode=demo&view=audit`, all 15 mount simultaneously; rail buttons `[data-testid="rail-step-S01"]`..`"rail-step-S15"` always mount)
-- Live JSON report: click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`) and read visible `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`). Raw Playwright/DOM scripts can also read hidden `#mux204-verification-json-inline` via `textContent` (sandboxed browser agents that redact hidden DOM nodes should use the visible modal).
+- Live JSON report: click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`) and read `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`).
 - Report export button: `[data-testid="btn-export-report"]` (public fields only; secret keys are never included)
 
 ## Expected Security Rejections

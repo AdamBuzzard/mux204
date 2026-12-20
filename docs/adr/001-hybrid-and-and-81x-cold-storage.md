@@ -10,7 +10,7 @@
    - Pre-validating PQ key and signature lengths before verifying `Ed25519` ensures malformed PQ payloads fail cheaply, while an attacker must break both schemes to forge sovereign authority pre-lockdown.
    - Daily spend-capped operators use explicit `OperatorScheme::Ed25519` or `OperatorScheme::MlDsa44` variants constrained to single `withdraw_from_sub` contexts (`CAP-0088-safe` timestamp rolling 24h caps).
 
-2. **One-Transaction Q-Day Lockdown (`activate_pq_only_mode`)**:
+2. **One-Transaction PQ-Only Transition (`activate_pq_only_mode`)**:
    - Once triggered by Sovereign `Hybrid` (or `ColdRecoveryWitness`), `PqOnlyMode` flips permanently to `true` (requiring `SovereignCount >= 1`), rejecting all classical `OperatorEd25519` (`Error::PqOnlyModeActive`) and `Hybrid` signatures, requiring pure `SovereignMlDsa` / `OperatorMlDsa44`, and blocking classical-account reconcilers until cleared or replaced by a contract reconciler.
 
 3. **32-Byte Cold Recovery Commitment (`81x` Storage Savings)**:

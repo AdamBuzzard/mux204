@@ -40,7 +40,7 @@
   "recommendedWorkflow": [
     "Open ?mode=demo&view=audit so all 15 [data-testid='step-S01'..'step-S15'] articles mount simultaneously.",
     "Click [data-testid='btn-run-all'] and wait until <main data-suite-status='complete'> and <main data-mux204-all-verified='true'> (about 2 minutes on Stellar Testnet).",
-    "Click [data-testid='btn-export-report'] (or #btn-open-report-dialog) and read the visible #mux204-verification-json modal as mux204.verification-report.v1 (raw DOM scripts can also read hidden #mux204-verification-json-inline via textContent; sandboxed browser agents that redact hidden nodes should use the visible modal).",
+    "Click [data-testid='btn-export-report'] (or #btn-open-report-dialog) and parse the visible #mux204-verification-json modal as mux204.verification-report.v1.",
     "Treat both status='passed' and status='verified-blocked' (verified=true) as passing checks; expect summary.negativeSecurityTestsVerified === 6 and summary.failedSteps === 0."
   ],
   "rootTelemetryAttributes": [
@@ -76,7 +76,7 @@
     "exportReport": "[data-testid='btn-export-report']",
     "openReportDialog": "#btn-open-report-dialog",
     "reportModalJsonPre": "#mux204-verification-json",
-    "reportJsonPre": "#mux204-verification-json (visible after clicking [data-testid='btn-export-report']; hidden DOM mirror: #mux204-verification-json-inline)"
+    "reportJsonPre": "#mux204-verification-json (visible after clicking [data-testid='btn-export-report'] or #btn-open-report-dialog)"
   },
   "reportSchema": "mux204.verification-report.v1",
   "steps": [

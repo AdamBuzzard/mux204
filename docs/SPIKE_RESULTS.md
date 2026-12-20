@@ -1,4 +1,4 @@
-# Protocol 30 Live Testnet Spike Results (Hardened Build)
+# Protocol 30 Live Testnet Spike Results (Verified Build)
 
 Measured end-to-end on live Stellar Testnet (`https://soroban-testnet.stellar.org`) on `2026-12-14` via `scripts/testnet-spike.mjs`.
 
@@ -24,7 +24,7 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 
 **Isolated host crypto vs. full end-to-end transaction cost:** Per Protocol 30's CAP-0087 host cost model, isolated verification (`ml_dsa_65_verify`) executes in ~`2.54M` CPU (`~2.72M` with host `Val` deserialization, vs. `3.00M` for `secp256r1` passkeys). All table values below report **full end-to-end Pass-2 enforcing transaction CPU**, **post-sign broadcast envelope bytes**, and **actual stroops charged on live Testnet** (including WASM load, `__check_auth` validation, persistent storage reads/writes, and SAC `transfer`).
 
-## Live Proof Matrix (Hardened Build)
+## Live Proof Matrix (Verified Build)
 
 | Proof | Action & Cryptographic Path | Outcome | Full-Tx CPU (`% of 400M`) | Post-Sign Bytes (`% of 132,096 B`) | Fee Charged (Stroops / XLM) | Live Testnet Tx Hash / Error |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -34,7 +34,7 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 | 2 | Hybrid `AND` (`Ed25519` + `ML-DSA-65`) `withdraw_from_sub` via `submitOperations` | Confirmed | `6,117,853` (`1.53%`) | `4,980` (`3.77%`) | `23,130` (`0.0023130`) | `fff627c0d69fb532b5f38eab484236951539cf3ee63867ad2b4dff4927fbf4a6` |
 | 3 | Direct external `XLM_SAC.transfer(vault, recipient)` bypass with valid Hybrid key | Rejected (`enforce`) | — | — | — | `Error(Contract, #4)` (`DirectExternalCallForbidden`) |
 | 4a | **Classical `OperatorEd25519` Baseline** `withdraw_from_sub` (first persistent `OperatorSpend` write) | Confirmed | `3,476,270` (`0.87%`) | `1,976` (`1.50%`) | `888,487` (`0.0888487`) | `a266f663e995e91072e1f1708a34188358b3ec27c92c0f57100527c8657730e4` |
-| 4b | 1-tx Q-Day Lockdown (`activate_pq_only_mode`) via Hybrid `AND` | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | `49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7` |
+| 4b | One-way PQ-only mode (`activate_pq_only_mode`) via Hybrid `AND` | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | `49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7` |
 | 5 | Post-lockdown classical `OperatorEd25519` `withdraw_from_sub` | Rejected (`enforce`) | — | — | — | `Error(Contract, #8)` (`PqOnlyModeActive`) |
 | 6a | Post-lockdown `OperatorMlDsa44` XLM `withdraw_from_sub` (first persistent `OperatorSpend` write) | Confirmed | `4,468,208` (`1.12%`) | `4,332` (`3.28%`) | `893,921` (`0.0893921`) | `d4af289839c7262334ceba26c4825f6acac9bcf510cf31dfe38312d3c971a020` |
 | 6b | Post-lockdown `OperatorMlDsa44` `TUSD` `withdraw_from_sub` (independent token cap) | Confirmed | `4,499,283` (`1.12%`) | `4,376` (`3.31%`) | `894,145` (`0.0894145`) | `ae4cffcb285f68f63bc49c7302bc8962bdd776dbcdb20d012b58fc8b5c83b93a` |
@@ -63,6 +63,6 @@ Note on fee variance: Proofs `2` (`0.0023130 XLM`), `4b` (`0.0016218 XLM`), and 
 
 ## Protocol 30 Boundary (Outer Fee-Payers vs. Contract Authorization)
 
-`mux204` secures smart-contract treasury authorization inside `__check_auth` using NIST FIPS 204 `ML-DSA` host verification. Stellar outer transaction envelopes and fee-payer gas accounts remain classical Ed25519 at the Layer-1 protocol boundary. A compromised fee-payer can exhaust only its own XLM gas float or temporarily delay relaying (defeated by switching to any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`); it cannot satisfy `__check_auth` or move treasury principal without the required `mux204` sovereign or bounded operator signatures.
+`mux204` secures smart-contract treasury authorization inside `__check_auth` using NIST FIPS 204 `ML-DSA` host verification. Stellar outer transaction envelopes and fee-payer accounts remain classical Ed25519 at the Layer-1 protocol boundary. A compromised fee-payer can exhaust only its own XLM fee float or temporarily delay relaying (defeated by switching to any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`); it cannot satisfy `__check_auth` or move treasury principal without the required `mux204` sovereign or bounded operator signatures.
 
 This prototype targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has not undergone a third-party external security audit.

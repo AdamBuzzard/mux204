@@ -1,4 +1,4 @@
-# ADR-002: Timelocked Upgrades, Monotonic Q-Day Lockdown, Operator Generations, and Adaptive TTLs
+# ADR-002: Timelocked Upgrades, Monotonic PQ-Only Transition, Operator Generations, and Adaptive TTLs
 
 - **Status**: Accepted and verified on live Stellar Testnet (`2026-12-14`)
 - **Context**: An early Day-1 security review of `mux204` identified four systemic treasury risks if deployed unchanged to production: un-timelocked `upgrade()` bypassing cold-key recovery protections, stale `Reconciler` survival / potential lockdown downgrade during recovery, persistent storage archival accelerated by Protocol 30 `CAP-0088` fast ledger speeds, and policy resurrection or multi-entry `per_tx_cap` bursting for delegated operators.
@@ -10,7 +10,7 @@
    - `execute_cold_recovery()` automatically clears any `PendingUpgrade`, `PendingColdRotation`, and `Reconciler` from instance storage so an attacker compromising hot keys cannot front-run cold recovery with an unvetted upgrade or sub-account misattribution.
    - Institutional deployments requiring immutability can call `freeze_upgrades()`, permanently setting `DataKey::UpgradesFrozen` (`Error::UpgradesFrozen = #38`).
 
-2. **Monotonic Q-Day Lockdown & Zero-Key Guards**:
+2. **Monotonic PQ-Only Transition & Zero-Key Guards**:
    - Once `PqOnlyMode == true`, `add_sovereign_ed25519` and `set_operator(OperatorScheme::Ed25519, ...)` reject with `Error::PqOnlyModeActive` (`#8`).
    - `execute_cold_recovery()` computes `effective_pq_only = pq_only_mode() || lock_pq_only`, preventing `lock_pq_only = false` from ever downgrading a locked vault back to classical signatures.
    - All 32-byte Ed25519 keys, cold-recovery hashes, and upgrade hashes reject `[0u8; 32]` (`Error::ZeroKeyOrHashNotAllowed = #39`).

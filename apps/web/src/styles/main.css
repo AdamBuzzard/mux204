@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* ── 1. Dual-Materiality Solid Opaque Surface System ──
      Light: "Gallery Alabaster & Ceramic Porcelain"
@@ -282,15 +282,6 @@ code,
 }
 .theme-label-to-dark {
   display: inline;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-label-to-light {
-    display: inline;
-  }
-  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-label-to-dark {
-    display: none;
-  }
 }
 
 :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-label-to-light {

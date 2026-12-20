@@ -404,16 +404,10 @@ function disconnectWallet() {
   renderWalletTab();
 }
 
-// ── Color-Scheme Toggle ──
-function getOsScheme() {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
+// ── Color-Scheme Toggle (Light Default) ──
 function getRenderedScheme() {
   const meta = document.querySelector('meta[name="color-scheme"]');
-  const content = meta?.getAttribute("content") || "light dark";
-  if (content === "dark" || content === "light") return content;
-  return getOsScheme();
+  return meta?.getAttribute("content") === "dark" ? "dark" : "light";
 }
 
 function initThemeToggle() {
@@ -421,25 +415,20 @@ function initThemeToggle() {
   const btn = document.getElementById("theme-toggle");
   btn?.addEventListener("click", () => {
     const target = getRenderedScheme() === "dark" ? "light" : "dark";
-    const osScheme = getOsScheme();
     try {
-      if (target === osScheme) {
-        localStorage.removeItem("color-scheme");
-        meta?.setAttribute("content", "light dark");
+      if (target === "dark") {
+        localStorage.setItem("color-scheme", "dark");
       } else {
-        localStorage.setItem("color-scheme", target);
-        meta?.setAttribute("content", target);
+        localStorage.removeItem("color-scheme");
       }
     } catch {
-      meta?.setAttribute("content", target);
+      // Storage unavailable (private mode / blocked); apply in-memory only.
     }
+    meta?.setAttribute("content", target);
   });
   window.addEventListener("storage", (evt) => {
     if (evt.key === "color-scheme") {
-      meta?.setAttribute(
-        "content",
-        evt.newValue === "light" || evt.newValue === "dark" ? evt.newValue : "light dark",
-      );
+      meta?.setAttribute("content", evt.newValue === "dark" ? "dark" : "light");
     }
   });
 }

@@ -1,10 +1,24 @@
-import { Address, Keypair, Networks, Operation, StrKey, xdr } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Keypair,
+  Networks,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
 import { PQ_SCHEME, keygenMlDsa } from "./mldsa.js";
 import { bytesToHex, sha256Bytes } from "./utils.js";
 
 export const PQ_DERIVATION_MIN_PASSPHRASE_LENGTH = 12;
 export const DEFAULT_PQ_PBKDF2_ITERATIONS = 600_000;
+export const ENTROPY_DOMAINS = Object.freeze({
+  SEP53: "sep53",
+  MANAGE_DATA_V1: "manage-data-v1",
+});
 
+const MANAGE_DATA_KEY = "mux204:v1:pq-derive";
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("ascii", { fatal: true });
 const BASE64_RE = /^[A-Za-z0-9+/]+=*$/;
@@ -98,7 +112,12 @@ function unwrapSignatureCandidates(rawInput) {
     }
     throw new Error(`Unexpected SEP-0053 signature byte length (${rawInput.length}; expected 64)`);
   }
-  if (rawInput && typeof rawInput === "object" && rawInput.type === "Buffer" && Array.isArray(rawInput.data)) {
+  if (
+    rawInput &&
+    typeof rawInput === "object" &&
+    rawInput.type === "Buffer" &&
+    Array.isArray(rawInput.data)
+  ) {
     return unwrapSignatureCandidates(Uint8Array.from(rawInput.data));
   }
   if (typeof rawInput === "string") {
@@ -201,6 +220,90 @@ export async function predictVaultContractId({
 }
 
 /**
+ * Builds a triple-layer unbroadcastable `manageData` challenge transaction for wallets
+ * without `SEP-0053 signMessage` (e.g., LOBSTR Signer):
+ *   1. `sequence = "0"` (via `new Account(walletAddress, "-1")` since `.build()` increments +1)
+ *   2. `fee = "0"`
+ *   3. `timebounds = { minTime: "1", maxTime: "1" }` (expired Jan 1, 1970 — never `setTimeout(0)`)
+ */
+export async function buildManageDataEntropyTx({
+  walletAddress,
+  networkPassphrase,
+  vaultSlot = 0,
+}) {
+  const challenge = buildPqDerivationChallenge({ networkPassphrase, walletAddress, vaultSlot });
+  const digest32 = await sha256Bytes(challenge);
+  const account = new Account(walletAddress, "-1");
+  const tx = new TransactionBuilder(account, {
+    fee: "0",
+    networkPassphrase,
+    timebounds: { minTime: "1", maxTime: "1" },
+  })
+    .addOperation(Operation.manageData({ name: MANAGE_DATA_KEY, value: digest32 }))
+    .build();
+  if (tx.sequence !== "0") {
+    throw new Error(`Expected unbroadcastable sequence "0", got "${tx.sequence}"`);
+  }
+  return {
+    tx,
+    txXdr: tx.toXDR("base64"),
+    txHash: bytesToHex(tx.hash()),
+    challenge,
+  };
+}
+
+/**
+ * Verifies a signed unbroadcastable `manageData` challenge envelope and extracts the
+ * canonical 64-byte Ed25519 signature bytes matching `walletAddress`.
+ */
+export function verifyManageDataEntropySignature({
+  signedTxXdr,
+  expectedTxHash,
+  walletAddress,
+  networkPassphrase,
+}) {
+  if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+  }
+  if (typeof signedTxXdr !== "string" || signedTxXdr.trim().length === 0) {
+    throw new Error("signedTxXdr must be a non-empty base64 string");
+  }
+  let signedTx;
+  try {
+    signedTx = TransactionBuilder.fromXDR(signedTxXdr.trim(), networkPassphrase);
+  } catch {
+    throw new Error(
+      "Signed manageData challenge could not be decoded — check that your wallet network matches",
+    );
+  }
+  const actualHash = bytesToHex(signedTx.hash());
+  if (actualHash !== expectedTxHash) {
+    throw new Error(
+      "Signed manageData challenge hash mismatch — wallet may be set to a different Stellar network",
+    );
+  }
+  const signatures = Array.isArray(signedTx.signatures) ? signedTx.signatures : [];
+  if (signatures.length === 0) {
+    throw new Error("Signed manageData challenge contains no signatures");
+  }
+  const hashBytes = signedTx.hash();
+  const kp = Keypair.fromPublicKey(walletAddress);
+  for (const decorated of signatures) {
+    const rawSig =
+      typeof decorated.signature === "function" ? decorated.signature() : decorated.signature;
+    if (!rawSig) continue;
+    const unwrapped = rawSig instanceof Uint8Array ? rawSig : rawSig.value ?? rawSig;
+    const sigBytes = unwrapped instanceof Uint8Array ? Uint8Array.from(unwrapped) : null;
+    if (sigBytes && sigBytes.length === 64 && kp.verify(hashBytes, sigBytes)) {
+      return sigBytes;
+    }
+  }
+  throw new Error(
+    "Signed manageData challenge failed local Ed25519 verification against walletAddress",
+  );
+}
+
+/**
  * Builds the 5-argument Protocol 30 `Operation.createCustomContract` matching `Mux204::__constructor`.
  */
 export function buildCreateVaultOperation({
@@ -257,14 +360,14 @@ export function buildCreateVaultOperation({
   });
 }
 
-async function hkdfSeed32(hkdfKey, salt, roleLabel) {
+async function hkdfSeed32(hkdfKey, salt, entropyDomain, roleLabel) {
   const subtle = getWebCrypto().subtle;
   const bits = await subtle.deriveBits(
     {
       name: "HKDF",
       hash: "SHA-256",
       salt,
-      info: TEXT_ENCODER.encode(`mux204:v1:seed:${roleLabel}`),
+      info: TEXT_ENCODER.encode(`mux204:v1:seed:${entropyDomain}:${roleLabel}`),
     },
     hkdfKey,
     256,
@@ -273,25 +376,37 @@ async function hkdfSeed32(hkdfKey, salt, roleLabel) {
 }
 
 /**
- * Dual-factor PQ-safe RAM key derivation combining a locally verified SEP-0053
- * Ed25519 signature with a PBKDF2-SHA-512 stretched PQ Passphrase via HKDF-SHA-256.
+ * Provider-agnostic dual-factor PQ-safe RAM key derivation suitable for ANY wallet
+ * (Stellar SEP-0053, Stellar manageData, EVM, Solana, Passkey PRF, or ICP VetKD).
  *
- * Breaking the classical wallet Ed25519 key alone does NOT reveal the derived ML-DSA
- * keys because the passphrase-derived 64-byte secret remains mixed into HKDF IKM.
+ * Combines `rootEntropyBytes` with a `PBKDF2-SHA-512` stretched PQ Passphrase via
+ * `HKDF-SHA-256`, domain-separated by `entropyDomain`.
  */
-export async function deriveVaultKeySuiteFromEntropy({
-  walletAddress,
+export async function deriveVaultKeySuiteFromRawEntropy({
+  ownerId,
+  rootEntropyBytes,
   networkPassphrase,
   vaultSlot = 0,
-  sep53Signature,
-  signerAddress,
+  entropyDomain = "custom",
   passphrase,
   pbkdf2Iterations = DEFAULT_PQ_PBKDF2_ITERATIONS,
   coldRecoveryHashHex = "",
   minPassphraseLength = PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
+  deployerAddress = null,
 }) {
   const netTag = resolveNetworkTag(networkPassphrase);
   const slot = validateSlot(vaultSlot);
+  const cleanOwner = String(ownerId ?? "").trim();
+  if (!cleanOwner) {
+    throw new Error("ownerId must be a non-empty identifier");
+  }
+  const cleanDomain = String(entropyDomain ?? "").trim();
+  if (!cleanDomain) {
+    throw new Error("entropyDomain must be a non-empty identifier");
+  }
+  if (!(rootEntropyBytes instanceof Uint8Array) || rootEntropyBytes.length < 32) {
+    throw new Error("rootEntropyBytes must be a Uint8Array of at least 32 bytes");
+  }
   if (!Number.isInteger(pbkdf2Iterations) || pbkdf2Iterations < 100_000) {
     throw new RangeError("pbkdf2Iterations must be an integer >= 100000");
   }
@@ -307,16 +422,11 @@ export async function deriveVaultKeySuiteFromEntropy({
     }
   }
 
-  const challenge = buildPqDerivationChallenge({ networkPassphrase, walletAddress, vaultSlot: slot });
-  const sig64 = canonicalizeSep53Signature({
-    signedMessage: sep53Signature,
-    signerAddress,
-    walletAddress,
-    challenge,
-  });
-
   const subtle = getWebCrypto().subtle;
-  const pbkdf2Salt = await sha256Bytes(`mux204:v1:pbkdf2|${netTag}|${walletAddress}|${slot}`);
+  const pbkdf2Salt = await sha256Bytes(
+    `mux204:v1:pbkdf2|${netTag}|${cleanOwner}|${cleanDomain}|${slot}`,
+  );
+  const entropyCopy = Uint8Array.from(rootEntropyBytes);
   const passBytes = TEXT_ENCODER.encode(passphrase);
 
   let pbkdf2Out = null;
@@ -339,18 +449,19 @@ export async function deriveVaultKeySuiteFromEntropy({
       512,
     );
     pbkdf2Out = new Uint8Array(pbkdf2Bits);
-    ikm = concatBytes(sig64, pbkdf2Out);
+    ikm = concatBytes(entropyCopy, pbkdf2Out);
 
     const hkdfKey = await subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-    edSeed = await hkdfSeed32(hkdfKey, pbkdf2Salt, "sovereign-ed25519");
-    pq65Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, "sovereign-ml-dsa-65");
-    pq44Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, "operator-ml-dsa-44");
+    edSeed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "sovereign-ed25519");
+    pq65Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "sovereign-ml-dsa-65");
+    pq44Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "operator-ml-dsa-44");
 
     const edSovKp = Keypair.fromRawEd25519Seed(edSeed);
     const edSovPk32 = Uint8Array.from(edSovKp.rawPublicKey());
     const pq65 = keygenMlDsa(PQ_SCHEME.MlDsa65, pq65Seed);
     const pq65Hash = await sha256Bytes(pq65.publicKey);
     const pq44 = keygenMlDsa(PQ_SCHEME.MlDsa44, pq44Seed);
+    const opPq44Id = await sha256Bytes(pq44.publicKey);
 
     let cold87 = null;
     let cold87Hash;
@@ -359,18 +470,26 @@ export async function deriveVaultKeySuiteFromEntropy({
       cold87Hash = externalColdHashBytes;
       externalColdHash = true;
     } else {
-      cold87Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, "cold-ml-dsa-87");
+      cold87Seed = await hkdfSeed32(hkdfKey, pbkdf2Salt, cleanDomain, "cold-ml-dsa-87");
       cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87, cold87Seed);
       cold87Hash = await sha256Bytes(cold87.publicKey);
     }
 
-    const salt = await deriveVaultSalt({ networkPassphrase, walletAddress, vaultSlot: slot });
-    const vaultId = await predictVaultContractId({
-      networkPassphrase,
-      walletAddress,
-      vaultSlot: slot,
-      salt,
-    });
+    let salt = null;
+    let vaultId = null;
+    if (deployerAddress && StrKey.isValidEd25519PublicKey(deployerAddress)) {
+      salt = await deriveVaultSalt({
+        networkPassphrase,
+        walletAddress: deployerAddress,
+        vaultSlot: slot,
+      });
+      vaultId = await predictVaultContractId({
+        networkPassphrase,
+        walletAddress: deployerAddress,
+        vaultSlot: slot,
+        salt,
+      });
+    }
 
     let zeroized = false;
     const zeroize = () => {
@@ -384,19 +503,22 @@ export async function deriveVaultKeySuiteFromEntropy({
     };
 
     return {
-      walletAddress,
+      ownerId: cleanOwner,
+      entropyDomain: cleanDomain,
+      walletAddress: deployerAddress || cleanOwner,
       networkPassphrase,
       networkTag: netTag,
       vaultSlot: slot,
       salt,
       vaultId,
-      challenge,
       edSovKp,
       edSovPk32,
       pq65,
       pq65Hash,
       pq65HashHex: bytesToHex(pq65Hash),
       pq44,
+      opPq44Id,
+      opPq44IdHex: bytesToHex(opPq44Id),
       cold87,
       cold87Hash,
       cold87HashHex: bytesToHex(cold87Hash),
@@ -404,13 +526,93 @@ export async function deriveVaultKeySuiteFromEntropy({
       zeroize,
     };
   } finally {
+    zeroizeBuffer(entropyCopy);
     zeroizeBuffer(passBytes);
-    zeroizeBuffer(sig64);
     zeroizeBuffer(pbkdf2Out);
     zeroizeBuffer(ikm);
     zeroizeBuffer(edSeed);
     zeroizeBuffer(pq65Seed);
     zeroizeBuffer(pq44Seed);
     zeroizeBuffer(cold87Seed);
+  }
+}
+
+/**
+ * Dual-factor PQ-safe RAM key derivation for Stellar wallets supporting SEP-0053 `signMessage`.
+ */
+export async function deriveVaultKeySuiteFromEntropy({
+  walletAddress,
+  networkPassphrase,
+  vaultSlot = 0,
+  sep53Signature,
+  signerAddress,
+  passphrase,
+  pbkdf2Iterations = DEFAULT_PQ_PBKDF2_ITERATIONS,
+  coldRecoveryHashHex = "",
+  minPassphraseLength = PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
+}) {
+  const challenge = buildPqDerivationChallenge({ networkPassphrase, walletAddress, vaultSlot });
+  const sig64 = canonicalizeSep53Signature({
+    signedMessage: sep53Signature,
+    signerAddress,
+    walletAddress,
+    challenge,
+  });
+  try {
+    const suite = await deriveVaultKeySuiteFromRawEntropy({
+      ownerId: walletAddress,
+      rootEntropyBytes: sig64,
+      networkPassphrase,
+      vaultSlot,
+      entropyDomain: ENTROPY_DOMAINS.SEP53,
+      passphrase,
+      pbkdf2Iterations,
+      coldRecoveryHashHex,
+      minPassphraseLength,
+      deployerAddress: walletAddress,
+    });
+    return { ...suite, challenge };
+  } finally {
+    zeroizeBuffer(sig64);
+  }
+}
+
+/**
+ * Dual-factor PQ-safe RAM key derivation for Stellar wallets without SEP-0053 `signMessage`
+ * (e.g., LOBSTR Signer) using a triple-layer unbroadcastable `manageData` challenge envelope.
+ */
+export async function deriveVaultKeySuiteFromManageDataTx({
+  walletAddress,
+  networkPassphrase,
+  vaultSlot = 0,
+  signedTxXdr,
+  passphrase,
+  pbkdf2Iterations = DEFAULT_PQ_PBKDF2_ITERATIONS,
+  coldRecoveryHashHex = "",
+  minPassphraseLength = PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
+}) {
+  const expected = await buildManageDataEntropyTx({ walletAddress, networkPassphrase, vaultSlot });
+  const sig64 = verifyManageDataEntropySignature({
+    signedTxXdr,
+    expectedTxHash: expected.txHash,
+    walletAddress,
+    networkPassphrase,
+  });
+  try {
+    const suite = await deriveVaultKeySuiteFromRawEntropy({
+      ownerId: walletAddress,
+      rootEntropyBytes: sig64,
+      networkPassphrase,
+      vaultSlot,
+      entropyDomain: ENTROPY_DOMAINS.MANAGE_DATA_V1,
+      passphrase,
+      pbkdf2Iterations,
+      coldRecoveryHashHex,
+      minPassphraseLength,
+      deployerAddress: walletAddress,
+    });
+    return { ...suite, challenge: expected.challenge };
+  } finally {
+    zeroizeBuffer(sig64);
   }
 }

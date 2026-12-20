@@ -1,0 +1,235 @@
+import freighterApi from "@stellar/freighter-api";
+import {
+  getPublicKey as lobstrGetPublicKey,
+  isConnected as lobstrIsConnected,
+  signTransaction as lobstrSignTransaction,
+} from "@lobstrco/signer-extension-api";
+import {
+  buildManageDataEntropyTx,
+  buildPqDerivationChallenge,
+  deriveVaultKeySuiteFromEntropy,
+  deriveVaultKeySuiteFromManageDataTx,
+} from "@mux204/sdk";
+
+/**
+ * Strict CSP-aligned Soroban RPC origin allowlist matching `apps/web/public/_headers`
+ * and `apps/web/vite.config.js`. Custom wallet RPC endpoints outside this list are
+ * ignored silently so browser CSP errors can never disrupt signing flows.
+ */
+export const ALLOWED_RPC_ORIGINS = new Set([
+  "https://soroban-testnet.stellar.org",
+  "https://mainnet.sorobanrpc.com",
+  "https://rpc.lightsail.network",
+  "https://stellar.api.onfinality.io",
+]);
+
+export function filterAllowedRpcUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "https:") return null;
+    if (!ALLOWED_RPC_ORIGINS.has(parsed.origin)) return null;
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+export function isFramedUnsafe() {
+  try {
+    return window.top !== window.self;
+  } catch {
+    return true;
+  }
+}
+
+function unwrapFreighterError(res, fallbackMsg) {
+  if (res?.error) {
+    const msg =
+      typeof res.error === "string"
+        ? res.error
+        : res.error?.message || JSON.stringify(res.error);
+    throw new Error(msg || fallbackMsg);
+  }
+}
+
+/**
+ * Varial / Freighter browser extension adapter implementing `Mux204WalletAdapter`.
+ * Uses native SEP-0053 `signMessage` + Soroban `signTransaction`.
+ */
+export const varialAdapter = {
+  id: "varial",
+  name: "Varial / Freighter",
+  chainKind: "stellar",
+
+  async isAvailable() {
+    try {
+      const res = await freighterApi.isConnected();
+      return Boolean(res?.isConnected && !res?.error);
+    } catch {
+      return false;
+    }
+  },
+
+  async getNetworkInfo() {
+    try {
+      const details = await freighterApi.getNetworkDetails();
+      if (details?.error) return null;
+      return {
+        networkPassphrase: details?.networkPassphrase || null,
+        sorobanRpcUrl: filterAllowedRpcUrl(details?.sorobanRpcUrl),
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async connect() {
+    const avail = await this.isAvailable();
+    if (!avail) {
+      throw new Error(
+        "Varial / Freighter extension was not detected. Install or unlock Varial (Freighter) and try again.",
+      );
+    }
+    const access = await freighterApi.requestAccess();
+    unwrapFreighterError(access, "Varial / Freighter denied connection");
+    const addrRes = await freighterApi.getAddress();
+    unwrapFreighterError(addrRes, "Unable to read Varial / Freighter address");
+    const address = String(access?.address || addrRes?.address || "").trim();
+    if (!address) {
+      throw new Error("Varial / Freighter returned an empty Stellar address");
+    }
+    const netInfo = await this.getNetworkInfo();
+    return {
+      address,
+      networkPassphrase: netInfo?.networkPassphrase || null,
+      sorobanRpcUrl: netInfo?.sorobanRpcUrl || null,
+    };
+  },
+
+  async deriveSuite({ address, networkPassphrase, vaultSlot, passphrase, coldRecoveryHashHex = "" }) {
+    const challenge = buildPqDerivationChallenge({
+      networkPassphrase,
+      walletAddress: address,
+      vaultSlot,
+    });
+    const signed = await freighterApi.signMessage(challenge, { address });
+    unwrapFreighterError(signed, "Varial / Freighter cancelled SEP-0053 message signing");
+    return deriveVaultKeySuiteFromEntropy({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+      sep53Signature: signed?.signedMessage,
+      signerAddress: signed?.signerAddress,
+      passphrase,
+      coldRecoveryHashHex,
+    });
+  },
+
+  async signL1FeeTx(unsignedXdr, { networkPassphrase, sourceAddress }) {
+    const res = await freighterApi.signTransaction(unsignedXdr, {
+      networkPassphrase,
+      address: sourceAddress,
+    });
+    unwrapFreighterError(res, "Varial / Freighter rejected transaction signing");
+    const signedXdr = res?.signedTxXdr;
+    if (typeof signedXdr !== "string" || !signedXdr.trim()) {
+      throw new Error("Varial / Freighter did not return signedTxXdr");
+    }
+    return signedXdr.trim();
+  },
+};
+
+/**
+ * LOBSTR Signer Extension adapter implementing `Mux204WalletAdapter`.
+ * Uses a triple-layer unbroadcastable `manageData` challenge (`seq = 0, fee = 0, maxTime = 1`)
+ * and verifies network passphrase match locally because LOBSTR does not take a network arg.
+ */
+export const lobstrAdapter = {
+  id: "lobstr",
+  name: "LOBSTR Signer",
+  chainKind: "stellar",
+
+  async isAvailable() {
+    try {
+      return Boolean(await lobstrIsConnected());
+    } catch {
+      return false;
+    }
+  },
+
+  async getNetworkInfo() {
+    // LOBSTR Signer does not expose its active network before signing; verified in deriveSuite().
+    return null;
+  },
+
+  async connect() {
+    const avail = await this.isAvailable();
+    if (!avail) {
+      throw new Error(
+        "LOBSTR Signer extension was not detected. Install or unlock LOBSTR Signer and try again.",
+      );
+    }
+    const pubKey = String((await lobstrGetPublicKey()) || "").trim();
+    if (!pubKey) {
+      throw new Error("LOBSTR Signer returned an empty Stellar public key");
+    }
+    return {
+      address: pubKey,
+      networkPassphrase: null,
+      sorobanRpcUrl: null,
+    };
+  },
+
+  async deriveSuite({ address, networkPassphrase, vaultSlot, passphrase, coldRecoveryHashHex = "" }) {
+    const challengeTx = await buildManageDataEntropyTx({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+    });
+    let signedTxXdr;
+    try {
+      signedTxXdr = await lobstrSignTransaction(challengeTx.txXdr);
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? `LOBSTR Signer cancelled or failed: ${err.message}`
+          : "LOBSTR Signer cancelled challenge signing",
+      );
+    }
+    return deriveVaultKeySuiteFromManageDataTx({
+      walletAddress: address,
+      networkPassphrase,
+      vaultSlot,
+      signedTxXdr,
+      passphrase,
+      coldRecoveryHashHex,
+    });
+  },
+
+  async signL1FeeTx(unsignedXdr) {
+    let signedTxXdr;
+    try {
+      signedTxXdr = await lobstrSignTransaction(unsignedXdr);
+    } catch (err) {
+      throw new Error(
+        err instanceof Error && err.message
+          ? `LOBSTR Signer rejected transaction: ${err.message}`
+          : "LOBSTR Signer rejected transaction signing",
+      );
+    }
+    if (typeof signedTxXdr !== "string" || !signedTxXdr.trim()) {
+      throw new Error("LOBSTR Signer did not return a signed XDR envelope");
+    }
+    return signedTxXdr.trim();
+  },
+};
+
+export const WALLET_ADAPTERS = Object.freeze({
+  varial: varialAdapter,
+  lobstr: lobstrAdapter,
+});
+
+export function getWalletAdapter(id) {
+  return WALLET_ADAPTERS[id] || null;
+}

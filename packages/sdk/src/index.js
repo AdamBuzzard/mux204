@@ -42,11 +42,16 @@ export { submitOperations } from "./wallet.js";
 
 export {
   DEFAULT_PQ_PBKDF2_ITERATIONS,
+  ENTROPY_DOMAINS,
   PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
   buildCreateVaultOperation,
+  buildManageDataEntropyTx,
   buildPqDerivationChallenge,
   canonicalizeSep53Signature,
   deriveVaultKeySuiteFromEntropy,
+  deriveVaultKeySuiteFromManageDataTx,
+  deriveVaultKeySuiteFromRawEntropy,
   deriveVaultSalt,
   predictVaultContractId,
+  verifyManageDataEntropySignature,
 } from "./derive.js";

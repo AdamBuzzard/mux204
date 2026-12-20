@@ -2,14 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
 import {
+  ENTROPY_DOMAINS,
   buildCreateVaultOperation,
+  buildManageDataEntropyTx,
   buildPqDerivationChallenge,
   bytesToHex,
   canonicalizeSep53Signature,
   deriveVaultKeySuiteFromEntropy,
+  deriveVaultKeySuiteFromManageDataTx,
+  deriveVaultKeySuiteFromRawEntropy,
   deriveVaultSalt,
   predictVaultContractId,
   submitOperations,
+  verifyManageDataEntropySignature,
 } from "../src/index.js";
 
 const TEST_WASM_HASH = "0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5";
@@ -317,4 +322,90 @@ test("wallet.js: submitOperations with signFeePayerTx confirms valid signature a
     /unsigned transaction envelope/,
   );
   assert.equal(sendCalls, 1);
+});
+
+test("derive.js: manageData challenge is triple-layer unbroadcastable and domain-separated from SEP-0053", async () => {
+  const kp = Keypair.random();
+  const built = await buildManageDataEntropyTx({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+  });
+  assert.equal(built.tx.sequence, "0");
+  assert.equal(built.tx.fee, "0");
+  assert.equal(built.tx.timeBounds.minTime, "1");
+  assert.equal(built.tx.timeBounds.maxTime, "1");
+  assert.equal(built.tx.operations.length, 1);
+  assert.equal(built.tx.operations[0].type, "manageData");
+
+  built.tx.sign(kp);
+  const signedPubXdr = built.tx.toXDR("base64");
+
+  // Wrong network passphrase must fail cleanly with actionable mismatch message
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromManageDataTx({
+        walletAddress: kp.publicKey(),
+        networkPassphrase: Networks.TESTNET,
+        vaultSlot: 0,
+        signedTxXdr: signedPubXdr,
+        passphrase: "correct-horse-battery-staple",
+        pbkdf2Iterations: FAST_ITERS,
+      }),
+    /different Stellar network|could not be decoded/,
+  );
+
+  // Direct verifyManageDataEntropySignature returns 64-byte signature
+  const sig64 = verifyManageDataEntropySignature({
+    signedTxXdr: signedPubXdr,
+    expectedTxHash: built.txHash,
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+  });
+  assert.equal(sig64.length, 64);
+
+  const manageSuite = await deriveVaultKeySuiteFromManageDataTx({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    signedTxXdr: signedPubXdr,
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+  const sep53SigB64 = Buffer.from(kp.signMessage(built.challenge)).toString("base64");
+  const sep53Suite = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    sep53Signature: sep53SigB64,
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+
+  assert.equal(manageSuite.entropyDomain, ENTROPY_DOMAINS.MANAGE_DATA_V1);
+  assert.equal(sep53Suite.entropyDomain, ENTROPY_DOMAINS.SEP53);
+  assert.equal(manageSuite.vaultId, sep53Suite.vaultId);
+  assert.notEqual(manageSuite.pq65HashHex, sep53Suite.pq65HashHex);
+  assert.notEqual(manageSuite.opPq44IdHex, sep53Suite.opPq44IdHex);
+  assert.equal(manageSuite.opPq44Id.length, 32);
+
+  // Non-Stellar cross-chain owner works seamlessly via deriveVaultKeySuiteFromRawEntropy
+  const rawEntropy = new Uint8Array(64).fill(0x42);
+  const evmSuite = await deriveVaultKeySuiteFromRawEntropy({
+    ownerId: "evm:0x1111111111111111111111111111111111111111",
+    rootEntropyBytes: rawEntropy,
+    networkPassphrase: Networks.PUBLIC,
+    vaultSlot: 0,
+    entropyDomain: "eip191-demo",
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+  assert.equal(evmSuite.vaultId, null);
+  assert.equal(evmSuite.salt, null);
+  assert.equal(evmSuite.pq65.publicKey.length, 1952);
+  assert.equal(rawEntropy.every((b) => b === 0x42), true);
+
+  manageSuite.zeroize();
+  sep53Suite.zeroize();
+  evmSuite.zeroize();
 });

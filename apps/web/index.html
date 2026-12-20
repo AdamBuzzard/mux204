@@ -117,6 +117,15 @@
           >
             Policy, Recovery &amp; W... Inspector
           </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-wallet"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            My Vault (Wallet Mode)
+          </button>
         </div>
 
         <div
@@ -136,6 +145,16 @@
           hidden="until-found"
         >
           <div id="inspector-content" class="panel-inner"></div>
+        </div>
+
+        <div
+          id="panel-wallet"
+          role="tabpanel"
+          aria-labelledby="tab-wallet"
+          class="tabpanel"
+          hidden="until-found"
+        >
+          <div id="wallet-content" class="panel-inner"></div>
         </div>
       </section>
 

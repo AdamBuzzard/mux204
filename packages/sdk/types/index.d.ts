@@ -230,6 +230,29 @@ export function submitOperations(
 
 export const PQ_DERIVATION_MIN_PASSPHRASE_LENGTH: number;
 export const DEFAULT_PQ_PBKDF2_ITERATIONS: number;
+export const ENTROPY_DOMAINS: Readonly<{
+  SEP53: "sep53";
+  MANAGE_DATA_V1: "manage-data-v1";
+}>;
+
+export type WalletChainKind = "stellar" | "evm" | "solana" | "passkey" | "custom";
+
+export interface Mux204WalletAdapter {
+  id: string;
+  name: string;
+  chainKind: WalletChainKind;
+  isAvailable(): Promise<boolean>;
+  connect(): Promise<{ address: string; networkPassphrase?: string | null }>;
+  getNetworkInfo?(): Promise<{ networkPassphrase: string | null; sorobanRpcUrl?: string | null } | null>;
+  deriveSuite(opts: {
+    address: string;
+    networkPassphrase: string;
+    vaultSlot: number;
+    passphrase: string;
+    coldRecoveryHashHex?: string;
+  }): Promise<DerivedVaultKeySuite>;
+  signL1FeeTx?: SignFeePayerTx;
+}
 
 export function buildPqDerivationChallenge(opts: {
   networkPassphrase: string;
@@ -257,6 +280,24 @@ export function predictVaultContractId(opts: {
   salt?: Uint8Array;
 }): Promise<string>;
 
+export function buildManageDataEntropyTx(opts: {
+  walletAddress: string;
+  networkPassphrase: string;
+  vaultSlot?: number;
+}): Promise<{
+  tx: Transaction;
+  txXdr: string;
+  txHash: string;
+  challenge: string;
+}>;
+
+export function verifyManageDataEntropySignature(opts: {
+  signedTxXdr: string;
+  expectedTxHash: string;
+  walletAddress: string;
+  networkPassphrase: string;
+}): Uint8Array;
+
 export function buildCreateVaultOperation(opts: {
   deployerAddress: string;
   wasmHashHex: string | Uint8Array;
@@ -268,19 +309,23 @@ export function buildCreateVaultOperation(opts: {
 }): xdr.Operation;
 
 export interface DerivedVaultKeySuite {
+  ownerId: string;
+  entropyDomain: string;
   walletAddress: string;
   networkPassphrase: string;
   networkTag: "PUBLIC" | "TESTNET";
   vaultSlot: number;
-  salt: Uint8Array;
-  vaultId: string;
-  challenge: string;
+  salt: Uint8Array | null;
+  vaultId: string | null;
+  challenge?: string;
   edSovKp: Keypair;
   edSovPk32: Uint8Array;
   pq65: { publicKey: Uint8Array; secretKey: Uint8Array };
   pq65Hash: Uint8Array;
   pq65HashHex: string;
   pq44: { publicKey: Uint8Array; secretKey: Uint8Array };
+  opPq44Id: Uint8Array;
+  opPq44IdHex: string;
   cold87: { publicKey: Uint8Array; secretKey: Uint8Array } | null;
   cold87Hash: Uint8Array;
   cold87HashHex: string;
@@ -288,12 +333,36 @@ export interface DerivedVaultKeySuite {
   zeroize(): void;
 }
 
+export function deriveVaultKeySuiteFromRawEntropy(opts: {
+  ownerId: string;
+  rootEntropyBytes: Uint8Array;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  entropyDomain?: string;
+  passphrase: string;
+  pbkdf2Iterations?: number;
+  coldRecoveryHashHex?: string;
+  minPassphraseLength?: number;
+  deployerAddress?: string | null;
+}): Promise<DerivedVaultKeySuite>;
+
 export function deriveVaultKeySuiteFromEntropy(opts: {
   walletAddress: string;
   networkPassphrase: string;
   vaultSlot?: number;
   sep53Signature: string | Uint8Array | { type: "Buffer"; data: number[] };
   signerAddress?: string;
+  passphrase: string;
+  pbkdf2Iterations?: number;
+  coldRecoveryHashHex?: string;
+  minPassphraseLength?: number;
+}): Promise<DerivedVaultKeySuite>;
+
+export function deriveVaultKeySuiteFromManageDataTx(opts: {
+  walletAddress: string;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  signedTxXdr: string;
   passphrase: string;
   pbkdf2Iterations?: number;
   coldRecoveryHashHex?: string;

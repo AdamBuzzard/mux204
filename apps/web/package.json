@@ -9,8 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@lobstrco/signer-extension-api": "^3.0.0",
     "@mux204/sdk": "*",
-    "@stellar/stellar-sdk": "^17.5.0"
+    "@stellar/freighter-api": "^6.0.2",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "vite": "^6.0.0"

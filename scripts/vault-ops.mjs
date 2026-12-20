@@ -31,11 +31,24 @@ import {
   encodeOperatorMlDsa44Sig,
   encodeSovereignMlDsaSig,
   extractCloseTimeMs,
+  keygenMlDsa,
   parseCap67DepositEvents,
   prepareAndSignPqTransaction,
+  sha256Bytes,
   signMlDsa,
   submitOperations,
 } from "../packages/sdk/src/index.js";
+import {
+  KEYSTORE_ROLES,
+  decryptKeystore,
+  encryptKeystore,
+  isEncryptedKeystore,
+  readPublicKeystoreMeta,
+  resolvePassphrase,
+  shredFileSync,
+  writeMode600Json,
+  writeMode644Json,
+} from "./lib/keystore.mjs";
 
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 const DEFAULT_TESTNET_RPC = "https://soroban-testnet.stellar.org";
@@ -77,24 +90,28 @@ function printUsage() {
   console.log(`Usage: npm run vault:ops -- <command> [options]
 
 Commands:
-  status        Read-only live posture, WASM hash, TTL, solvency, unallocated & bucket balances
-  w-address     Offline CAP-0084 W... deposit address encoder
-  reconcile     Scan CAP-0067 W... deposit events and call attribute_unallocated
-  transfer-sub  Internal zero-SAC sub-account transfer (transfer_sub)
-  withdraw      External payout from sub-account (withdraw_from_sub)
-  set-operator  Configure or update OperatorMlDsa44 asset spend policy
-  extend-ttl    Permissionlessly extend instance, sovereign, token, and optional sub-account TTLs
-  lockdown      Irreversible 1-tx Q-Day Lockdown (activate_pq_only_mode)
+  status        Read-only live posture, WASM hash, TTL, solvency, unallocated & bucket balances (no passphrase)
+  w-address     Offline CAP-0084 W... deposit address encoder (no passphrase)
+  reconcile     Scan CAP-0067 W... deposit events and call attribute_unallocated (sovereign)
+  transfer-sub  Internal zero-SAC sub-account transfer (transfer_sub, sovereign)
+  withdraw      External payout from sub-account (operator44 or sovereign)
+  set-operator  Configure or update OperatorMlDsa44 asset spend policy (sovereign)
+  extend-ttl    Permissionlessly extend instance, sovereign, token, and optional sub-account TTLs (no vault passphrase)
+  lockdown      Irreversible 1-tx Q-Day Lockdown (activate_pq_only_mode, sovereign)
+  keygen-cold   Generate an offline encrypted ML-DSA-87 cold recovery keystore (prints SHA-256 hash only)
+  seal          Encrypt & role-split a legacy plaintext vault or payer JSON file (--shred-source optional)
 
 Common options:
   --network <mainnet|testnet>      Target network (inferred from --keyfile when omitted)
   --rpc-url <url[,url2]>           Override RPC URL(s)
-  --keyfile <abs-path>             Outside-repo mode 0600 keyfile (e.g. $HOME/.config/mux204/vault.json)
+  --keyfile <abs-path>             Outside-repo manifest, encrypted .enc.json keystore, or legacy plaintext JSON
   --vault <C...>                   Vault contract ID (for read-only status / w-address / extend-ttl)
   --mux <id[,id2]>                 Sub-account mux_id(s) (default: 1042,2001 for status)
   --asset <XLM|USDC|C...|CODE:G..> Repeatable asset selector (defaults to XLM,USDC for status)
   --signer <auto|hybrid|sovereign|operator44>
                                    Override signer mode (auto selects Hybrid pre-lockdown, Sovereign post-lockdown)
+  --payer-keyfile <abs-path>       Outside-repo payer keystore (.enc.json or legacy JSON) for L1 gas fees
+  --relayer-url <url>              Stateless gas relayer base URL (uses MUX204_RELAYER_TOKEN if set)
   --fee-payer-env <VAR>            Env var holding fee-payer secret (defaults: STELLAR_MAINNET_SECRET_KEY / STELLAR_TESTNET_SECRET_KEY)
   --ephemeral-fee-payer            Testnet ONLY: generate & Friendbot-fund a disposable fee-payer
   --dry-run                        Simulate / plan without broadcasting
@@ -106,10 +123,18 @@ Subcommand options:
   withdraw:     --mux <id> --asset <spec> --to <G|M|C|W> --amount <stroops> [--use-submit-ops]
   set-operator: --asset <spec> --per-tx-cap <stroops> --daily-cap <stroops> [--valid-days <n>] (default: 365)
   lockdown:     --confirm-irreversible-lockdown (required safety gate)
+  keygen-cold:  --out <abs-path.enc.json> [--network mainnet|testnet] [--vault C...]
+  seal:         Vault: --in <plain.json> --out-dir <outside-repo-dir> [--shred-source]
+                Payer: --payer --in <plain.json> --out <payer.enc.json> [--shred-source]
+
+Passphrase env vars (non-interactive fallback; omit for hidden TTY prompt):
+  MUX204_KEYSTORE_PASSPHRASE, MUX204_OPERATOR_PASSPHRASE, MUX204_SOVEREIGN_PASSPHRASE,
+  MUX204_COLD_PASSPHRASE, MUX204_PAYER_PASSPHRASE
 
 Security rules:
-  - Never pass raw secret keys via CLI flags.
-  - Mainnet signing requires an outside-repo keyfile and fee-payer secret in an environment variable.
+  - Never pass raw secret keys or passphrases via CLI flags.
+  - Read-only commands never prompt for a passphrase.
+  - Operator keystores cannot authorize sovereign actions (reconcile, transfer-sub, set-operator, lockdown).
   - Secret buffers are zeroized in RAM inside finally blocks and never printed to stdout.`);
 }
 
@@ -121,6 +146,8 @@ function parseArgs(argv) {
     network: "",
     rpcUrl: "",
     keyfile: "",
+    payerKeyfile: "",
+    relayerUrl: "",
     vault: "",
     muxRaw: [],
     assets: [],
@@ -141,6 +168,11 @@ function parseArgs(argv) {
     dailyCap: null,
     validDays: 365,
     confirmLockdown: false,
+    inPath: "",
+    outPath: "",
+    outDir: "",
+    payerMode: false,
+    shredSource: false,
     help: false,
   };
 
@@ -166,6 +198,12 @@ function parseArgs(argv) {
         break;
       case "--keyfile":
         opts.keyfile = next();
+        break;
+      case "--payer-keyfile":
+        opts.payerKeyfile = next();
+        break;
+      case "--relayer-url":
+        opts.relayerUrl = next().replace(/\/+$/, "");
         break;
       case "--vault":
         opts.vault = next().trim();
@@ -227,6 +265,21 @@ function parseArgs(argv) {
       case "--confirm-irreversible-lockdown":
         opts.confirmLockdown = true;
         break;
+      case "--in":
+        opts.inPath = next();
+        break;
+      case "--out":
+        opts.outPath = next();
+        break;
+      case "--out-dir":
+        opts.outDir = next();
+        break;
+      case "--payer":
+        opts.payerMode = true;
+        break;
+      case "--shred-source":
+        opts.shredSource = true;
+        break;
       default:
         throw new Error(`Unknown flag: ${arg}`);
     }
@@ -267,68 +320,122 @@ function parseMuxIds(rawValues, fallback = []) {
   return out;
 }
 
-function assertOutsideRepo(targetPath) {
+function assertOutsideRepo(targetPath, label = "keyfile") {
   const repoRoot = path.resolve(process.cwd());
   const resolved = path.resolve(targetPath);
   const rel = path.relative(repoRoot, resolved);
   if (!rel || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
     throw new Error(
-      `Refusing keyfile inside repository (${resolved}). Move it outside ${repoRoot} with mode 0600.`,
+      `Refusing ${label} inside repository (${resolved}). Store it outside ${repoRoot} with mode 0600.`,
     );
   }
   return resolved;
 }
 
-function loadVaultKeyfile(filePath, secretTracker) {
+function warnIfLoosePermissions(resolvedPath) {
+  const stat = fs.statSync(resolvedPath);
+  if ((stat.mode & 0o077) !== 0) {
+    console.error(
+      `[warn] Keystore ${resolvedPath} permissions (${(stat.mode & 0o777).toString(
+        8,
+      )}) are looser than 0600. Run: chmod 600 "${resolvedPath}"`,
+    );
+  }
+}
+
+function loadPublicMetaFromKeyfile(filePath) {
   const resolved = assertOutsideRepo(filePath);
   if (!fs.existsSync(resolved)) {
     throw new Error(`Keyfile not found: ${resolved}`);
   }
-  const stat = fs.statSync(resolved);
-  if ((stat.mode & 0o077) !== 0) {
-    console.error(
-      `[warn] Keyfile ${resolved} permissions (${(stat.mode & 0o777).toString(
-        8,
-      )}) are looser than 0600. Run: chmod 600 "${resolved}"`,
-    );
-  }
-  const raw = JSON.parse(fs.readFileSync(resolved, "utf8"));
-  if (!StrKey.isValidContract(raw.vaultContractId || "")) {
-    throw new Error("Keyfile missing valid vaultContractId (C...)");
-  }
-  const edSovKp = raw.edSovSecretKey ? Keypair.fromSecret(raw.edSovSecretKey) : null;
+  const meta = readPublicKeystoreMeta(resolved);
+  return { ...meta, resolvedPath: resolved };
+}
+
+function hydrateVaultSecrets(rawPayload, meta, secretTracker) {
+  const edSovKp = rawPayload.edSovSecretKey ? Keypair.fromSecret(rawPayload.edSovSecretKey) : null;
   if (edSovKp) secretTracker.edKeypairs.push(edSovKp);
 
   const pq65 =
-    raw.pq65PublicKeyHex && raw.pq65SecretKeyHex
+    rawPayload.pq65PublicKeyHex && rawPayload.pq65SecretKeyHex
       ? {
-          publicKey: hexToBytes(raw.pq65PublicKeyHex, "pq65PublicKeyHex"),
-          secretKey: hexToBytes(raw.pq65SecretKeyHex, "pq65SecretKeyHex"),
+          publicKey: hexToBytes(rawPayload.pq65PublicKeyHex, "pq65PublicKeyHex"),
+          secretKey: hexToBytes(rawPayload.pq65SecretKeyHex, "pq65SecretKeyHex"),
         }
       : null;
   if (pq65) secretTracker.buffers.push(pq65.secretKey);
 
   const pq44 =
-    raw.pq44PublicKeyHex && raw.pq44SecretKeyHex
+    rawPayload.pq44PublicKeyHex && rawPayload.pq44SecretKeyHex
       ? {
-          publicKey: hexToBytes(raw.pq44PublicKeyHex, "pq44PublicKeyHex"),
-          secretKey: hexToBytes(raw.pq44SecretKeyHex, "pq44SecretKeyHex"),
+          publicKey: hexToBytes(rawPayload.pq44PublicKeyHex, "pq44PublicKeyHex"),
+          secretKey: hexToBytes(rawPayload.pq44SecretKeyHex, "pq44SecretKeyHex"),
         }
       : null;
   if (pq44) secretTracker.buffers.push(pq44.secretKey);
 
-  const pq65Hash = raw.pq65HashHex ? hexToBytes(raw.pq65HashHex, "pq65HashHex") : null;
-  const opPq44Id = raw.opPq44IdHex ? hexToBytes(raw.opPq44IdHex, "opPq44IdHex") : null;
+  const pq65HashHex = rawPayload.pq65HashHex || meta.public?.pq65HashHex || "";
+  const opPq44IdHex = rawPayload.opPq44IdHex || meta.public?.opPq44IdHex || "";
 
   return {
-    network: raw.network === "mainnet" ? "mainnet" : "testnet",
-    vaultContractId: raw.vaultContractId,
+    network: meta.network,
+    vaultContractId: meta.vaultContractId || rawPayload.vaultContractId || "",
+    role: meta.role,
     edSovKp,
     pq65,
     pq44,
-    pq65Hash,
-    opPq44Id,
+    pq65Hash: pq65HashHex ? hexToBytes(pq65HashHex, "pq65HashHex") : null,
+    opPq44Id: opPq44IdHex ? hexToBytes(opPq44IdHex, "opPq44IdHex") : null,
   };
+}
+
+async function loadVaultSecretsForRole(filePath, secretTracker, { action, requiredRole = "any" }) {
+  const meta = loadPublicMetaFromKeyfile(filePath);
+  if (meta.isPublicManifest) {
+    throw new Error(
+      `Public manifest (${meta.resolvedPath}) contains no signing keys. Pass an encrypted keystore (.enc.json) for "${action}".`,
+    );
+  }
+  if (!StrKey.isValidContract(meta.vaultContractId)) {
+    throw new Error(`Keystore missing valid vaultContractId (C...): ${meta.resolvedPath}`);
+  }
+  if (meta.role === KEYSTORE_ROLES.COLD) {
+    throw new Error(
+      `Cold recovery keystore (${meta.role}) cannot be used for online action "${action}".`,
+    );
+  }
+  if (meta.role === KEYSTORE_ROLES.PAYER) {
+    throw new Error(`Payer keystore (${meta.role}) cannot sign vault actions; pass --payer-keyfile instead.`);
+  }
+  if (requiredRole === "sovereign" && meta.role === KEYSTORE_ROLES.OPERATOR) {
+    throw new Error(
+      `Operator keystore cannot authorize sovereign action "${action}". Use sovereign-hybrid.enc.json.`,
+    );
+  }
+
+  let secretPayload;
+  if (meta.isEncrypted) {
+    warnIfLoosePermissions(meta.resolvedPath);
+    const envVar =
+      meta.role === KEYSTORE_ROLES.OPERATOR
+        ? "MUX204_OPERATOR_PASSPHRASE"
+        : meta.role === KEYSTORE_ROLES.SOVEREIGN
+          ? "MUX204_SOVEREIGN_PASSPHRASE"
+          : "MUX204_KEYSTORE_PASSPHRASE";
+    const pass = await resolvePassphrase({
+      envVar,
+      promptLabel: `Enter passphrase for ${path.basename(meta.resolvedPath)} (${meta.role}): `,
+    });
+    secretPayload = decryptKeystore(meta.raw, pass);
+  } else {
+    warnIfLoosePermissions(meta.resolvedPath);
+    console.error(
+      `[warn] Legacy plaintext vault keyfile detected (${meta.resolvedPath}). Seal & split with: npm run vault:ops -- seal --in "${meta.resolvedPath}" --out-dir "$HOME/.config/mux204/sealed" --shred-source`,
+    );
+    secretPayload = meta.raw;
+  }
+
+  return hydrateVaultSecrets(secretPayload, meta, secretTracker);
 }
 
 function zeroizeSecrets(tracker) {
@@ -341,8 +448,8 @@ function zeroizeSecrets(tracker) {
   }
 }
 
-function resolveNetwork(opts, keyfileData) {
-  const net = opts.network || keyfileData?.network || "testnet";
+function resolveNetwork(opts, meta) {
+  const net = opts.network || meta?.network || "testnet";
   if (net !== "mainnet" && net !== "testnet") {
     throw new Error(`Invalid --network "${net}" (expected mainnet or testnet)`);
   }
@@ -416,7 +523,52 @@ async function fundTestnetAccount(publicKey) {
   }
 }
 
-async function resolveFeePayerKeypair(network, opts, secretTracker) {
+async function resolveFeePayer(network, opts, secretTracker, { allowRelayer = true } = {}) {
+  if (opts.relayerUrl) {
+    if (!allowRelayer) {
+      throw new Error("--relayer-url is only supported on vault-authorized actions");
+    }
+    if (opts.payerKeyfile || opts.ephemeralFeePayer) {
+      throw new Error("Do not combine --relayer-url with --payer-keyfile or --ephemeral-fee-payer");
+    }
+    const healthRes = await fetch(`${opts.relayerUrl}/health`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!healthRes.ok) {
+      throw new Error(`Gas relayer /health returned HTTP ${healthRes.status}`);
+    }
+    const health = await healthRes.json();
+    if (!health?.ok || !StrKey.isValidEd25519PublicKey(health?.relayerPublicKey || "")) {
+      throw new Error("Gas relayer /health did not return a valid relayerPublicKey");
+    }
+    return { mode: "relayer", relayerUrl: opts.relayerUrl, relayerPublicKey: health.relayerPublicKey };
+  }
+
+  if (opts.payerKeyfile) {
+    const resolved = assertOutsideRepo(opts.payerKeyfile, "payer keyfile");
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Payer keyfile not found: ${resolved}`);
+    }
+    warnIfLoosePermissions(resolved);
+    let parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    if (isEncryptedKeystore(parsed)) {
+      const pass = await resolvePassphrase({
+        envVar: "MUX204_PAYER_PASSPHRASE",
+        promptLabel: `Enter passphrase for payer keystore (${path.basename(resolved)}): `,
+      });
+      parsed = decryptKeystore(parsed, pass);
+    } else {
+      console.error(
+        `[warn] Legacy plaintext payer keyfile detected (${resolved}). Seal & shred with: npm run vault:ops -- seal --payer --in "${resolved}" --out "$HOME/.config/mux204/mainnet-payer.enc.json" --shred-source`,
+      );
+    }
+    const secret = String(parsed?.secretKey ?? "").trim();
+    if (!secret) throw new Error(`Payer keyfile missing secretKey field: ${resolved}`);
+    const kp = Keypair.fromSecret(secret);
+    secretTracker.edKeypairs.push(kp);
+    return { mode: "local", feePayerKp: kp };
+  }
+
   if (opts.ephemeralFeePayer) {
     if (network === "mainnet") {
       throw new Error("--ephemeral-fee-payer is forbidden on Mainnet");
@@ -425,22 +577,23 @@ async function resolveFeePayerKeypair(network, opts, secretTracker) {
     secretTracker.edKeypairs.push(kp);
     console.error(`[fee-payer] Funding disposable Testnet fee-payer ${kp.publicKey()}...`);
     await fundTestnetAccount(kp.publicKey());
-    return kp;
+    return { mode: "local", feePayerKp: kp };
   }
+
   const envName =
     opts.feePayerEnv ||
     (network === "mainnet" ? "STELLAR_MAINNET_SECRET_KEY" : "STELLAR_TESTNET_SECRET_KEY");
   const secret = (process.env[envName] ?? "").trim();
   if (!secret) {
     throw new Error(
-      `Missing fee-payer secret in env var ${envName}${
-        network === "testnet" ? " (or pass --ephemeral-fee-payer on Testnet)" : ""
+      `Missing fee-payer: pass --relayer-url, --payer-keyfile, or env var ${envName}${
+        network === "testnet" ? " (or --ephemeral-fee-payer on Testnet)" : ""
       }`,
     );
   }
   const kp = Keypair.fromSecret(secret);
   secretTracker.edKeypairs.push(kp);
-  return kp;
+  return { mode: "local", feePayerKp: kp };
 }
 
 async function loadSyncedAccount(server, publicKey, seqMap) {
@@ -478,24 +631,7 @@ async function queryReadOnly(server, contractId, method, args, networkPassphrase
   return scValToNative(sim.result.retval);
 }
 
-async function sendAndConfirm(server, tx, signers, seqMap) {
-  for (const kp of signers) {
-    tx.sign(kp);
-  }
-  const txHash = bytesToHex(tx.hash());
-  const txBytes = tx.toEnvelope().toXdr().length;
-  const sent = await server.sendTransaction(tx);
-  if (sent.status === "ERROR") {
-    throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
-  }
-  if (sent.status === "TRY_AGAIN_LATER") {
-    throw new Error(`RPC congestion TRY_AGAIN_LATER for ${txHash}; retry shortly`);
-  }
-  if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
-    throw new Error(`Unexpected sendTransaction status "${sent.status}" (${txHash})`);
-  }
-  recordSubmittedSeq(tx, seqMap);
-
+async function pollUntilConfirmed(server, txHash, txBytes) {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const polled = await server.getTransaction(txHash);
@@ -513,6 +649,52 @@ async function sendAndConfirm(server, tx, signers, seqMap) {
     await new Promise((r) => setTimeout(r, 1200));
   }
   throw new Error(`Timed out confirming tx ${txHash}`);
+}
+
+async function sendAndConfirm(server, tx, signers, seqMap) {
+  for (const kp of signers) {
+    tx.sign(kp);
+  }
+  const txHash = bytesToHex(tx.hash());
+  const txBytes = tx.toEnvelope().toXdr().length;
+  const sent = await server.sendTransaction(tx);
+  if (sent.status === "ERROR") {
+    throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
+  }
+  if (sent.status === "TRY_AGAIN_LATER") {
+    throw new Error(`RPC congestion TRY_AGAIN_LATER for ${txHash}; retry shortly`);
+  }
+  if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
+    throw new Error(`Unexpected sendTransaction status "${sent.status}" (${txHash})`);
+  }
+  recordSubmittedSeq(tx, seqMap);
+  return pollUntilConfirmed(server, txHash, txBytes);
+}
+
+async function submitViaRelayer(server, relayer, prepared, seqMap) {
+  const token = (process.env.MUX204_RELAYER_TOKEN ?? "").trim();
+  const headers = { "content-type": "application/json" };
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${relayer.relayerUrl}/relay`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ txXdr: prepared.xdrBase64 }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`Relayer rejected tx (HTTP ${res.status}): ${body?.error || "unknown error"}`);
+  }
+  if (body.status === "ERROR") {
+    throw new Error(`Relayer upstream ERROR (${body.txHash}): ${body.errorResult || "unknown"}`);
+  }
+  if (body.status === "TRY_AGAIN_LATER") {
+    throw new Error(`Relayer RPC congestion TRY_AGAIN_LATER (${body.txHash}); retry shortly`);
+  }
+  recordSubmittedSeq(prepared.tx, seqMap);
+  return pollUntilConfirmed(server, body.txHash || prepared.txHash, prepared.txBytes);
 }
 
 async function restoreFootprint(server, feePayerKp, restorePreamble, networkPassphrase, fee, seqMap) {
@@ -574,37 +756,41 @@ async function submitStandardOp(
   return sendAndConfirm(server, prepared, [feePayerKp], seqMap);
 }
 
-function selectSigner(mode, pqOnlyMode, keyfileData, { allowOperator = false } = {}) {
+function selectSigner(mode, pqOnlyMode, vaultSecrets, { allowOperator = false } = {}) {
   let effective = mode || "auto";
   if (effective === "auto") {
-    effective = pqOnlyMode ? "sovereign" : "hybrid";
+    if (vaultSecrets.role === KEYSTORE_ROLES.OPERATOR && allowOperator) {
+      effective = "operator44";
+    } else {
+      effective = pqOnlyMode ? "sovereign" : "hybrid";
+    }
   }
   if (effective === "hybrid") {
-    if (!keyfileData.edSovKp || !keyfileData.pq65 || !keyfileData.pq65Hash) {
-      throw new Error("Keyfile missing Ed25519 or ML-DSA-65 sovereign material for hybrid signer");
+    if (!vaultSecrets.edSovKp || !vaultSecrets.pq65 || !vaultSecrets.pq65Hash) {
+      throw new Error("Keystore missing Ed25519 or ML-DSA-65 sovereign material for hybrid signer");
     }
     return {
       scheme: "Hybrid AND (Ed25519 + ML-DSA-65)",
       signPayload: (payload32) => {
-        const edSig = Uint8Array.from(keyfileData.edSovKp.sign(payload32));
+        const edSig = Uint8Array.from(vaultSecrets.edSovKp.sign(payload32));
         const pqSig = signMlDsa(
           PQ_SCHEME.MlDsa65,
           payload32,
-          keyfileData.pq65.secretKey,
+          vaultSecrets.pq65.secretKey,
           CTX_SOVEREIGN,
         );
         return encodeHybridSig(
-          Uint8Array.from(keyfileData.edSovKp.rawPublicKey()),
+          Uint8Array.from(vaultSecrets.edSovKp.rawPublicKey()),
           edSig,
-          keyfileData.pq65Hash,
+          vaultSecrets.pq65Hash,
           pqSig,
         );
       },
     };
   }
   if (effective === "sovereign") {
-    if (!keyfileData.pq65 || !keyfileData.pq65Hash) {
-      throw new Error("Keyfile missing ML-DSA-65 sovereign material");
+    if (!vaultSecrets.pq65 || !vaultSecrets.pq65Hash) {
+      throw new Error("Keystore missing ML-DSA-65 sovereign material");
     }
     return {
       scheme: "SovereignMlDsa (ML-DSA-65)",
@@ -612,10 +798,10 @@ function selectSigner(mode, pqOnlyMode, keyfileData, { allowOperator = false } =
         const pqSig = signMlDsa(
           PQ_SCHEME.MlDsa65,
           payload32,
-          keyfileData.pq65.secretKey,
+          vaultSecrets.pq65.secretKey,
           CTX_SOVEREIGN,
         );
-        return encodeSovereignMlDsaSig(keyfileData.pq65Hash, pqSig);
+        return encodeSovereignMlDsaSig(vaultSecrets.pq65Hash, pqSig);
       },
     };
   }
@@ -623,8 +809,8 @@ function selectSigner(mode, pqOnlyMode, keyfileData, { allowOperator = false } =
     if (!allowOperator) {
       throw new Error("--signer operator44 is only supported on withdraw");
     }
-    if (!keyfileData.pq44 || !keyfileData.opPq44Id) {
-      throw new Error("Keyfile missing ML-DSA-44 operator material");
+    if (!vaultSecrets.pq44 || !vaultSecrets.opPq44Id) {
+      throw new Error("Keystore missing ML-DSA-44 operator material");
     }
     return {
       scheme: "OperatorMlDsa44",
@@ -632,10 +818,10 @@ function selectSigner(mode, pqOnlyMode, keyfileData, { allowOperator = false } =
         const pqSig = signMlDsa(
           PQ_SCHEME.MlDsa44,
           payload32,
-          keyfileData.pq44.secretKey,
+          vaultSecrets.pq44.secretKey,
           CTX_OPERATOR,
         );
-        return encodeOperatorMlDsa44Sig(keyfileData.opPq44Id, pqSig);
+        return encodeOperatorMlDsa44Sig(vaultSecrets.opPq44Id, pqSig);
       },
     };
   }
@@ -650,7 +836,7 @@ async function invokeWithVaultAuth(
   server,
   {
     vaultContractId,
-    feePayerKp,
+    payer,
     method,
     args,
     signPayload,
@@ -660,18 +846,22 @@ async function invokeWithVaultAuth(
     useSubmitOps = false,
   },
 ) {
+  const sourcePubKey =
+    payer.mode === "relayer" ? payer.relayerPublicKey : payer.feePayerKp.publicKey();
+  const feePayerKeypair = payer.mode === "local" ? payer.feePayerKp : undefined;
+
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const sourceAccount = await loadSyncedAccount(server, feePayerKp.publicKey(), seqMap);
+    const sourceAccount = await loadSyncedAccount(server, sourcePubKey, seqMap);
     const op = new Contract(vaultContractId).call(method, ...args);
 
     try {
-      if (useSubmitOps) {
+      if (useSubmitOps && payer.mode === "local") {
         const res = await submitOperations([op.toXdr("base64")], {
           server,
           sourceAccount,
           vaultContractId,
           signPayload,
-          feePayerKeypair: feePayerKp,
+          feePayerKeypair,
           networkPassphrase,
           baseFee: String(inclusionFeeStroops),
         });
@@ -701,10 +891,14 @@ async function invokeWithVaultAuth(
         tx,
         vaultContractId,
         signPayload,
-        feePayerKeypair: feePayerKp,
+        feePayerKeypair,
         networkPassphrase,
       });
-      const confirmed = await sendAndConfirm(server, prepared.tx, [], seqMap);
+
+      const confirmed =
+        payer.mode === "relayer"
+          ? await submitViaRelayer(server, payer, prepared, seqMap)
+          : await sendAndConfirm(server, prepared.tx, [], seqMap);
       return {
         ...confirmed,
         cpuInstructions: prepared.cpuInstructions,
@@ -712,10 +906,10 @@ async function invokeWithVaultAuth(
         totalFeeStroops: prepared.totalFeeStroops,
       };
     } catch (err) {
-      if (err instanceof RestoreRequiredError && attempt === 1) {
+      if (err instanceof RestoreRequiredError && attempt === 1 && payer.mode === "local") {
         await restoreFootprint(
           server,
-          feePayerKp,
+          payer.feePayerKp,
           err.restorePreamble,
           networkPassphrase,
           inclusionFeeStroops,
@@ -744,10 +938,10 @@ async function readInstanceMeta(server, vaultId, latestLedgerSeq) {
   }
 }
 
-async function handleStatus(opts, keyfileData) {
-  const network = resolveNetwork(opts, keyfileData);
+async function handleStatus(opts, publicMeta) {
+  const network = resolveNetwork(opts, publicMeta);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
-  const vaultId = opts.vault || keyfileData?.vaultContractId || "";
+  const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
     throw new Error("status requires --vault <C...> or --keyfile <path>");
   }
@@ -853,8 +1047,8 @@ async function handleStatus(opts, keyfileData) {
   );
 }
 
-function handleWAddress(opts, keyfileData) {
-  const vaultId = opts.vault || keyfileData?.vaultContractId || "";
+function handleWAddress(opts, publicMeta) {
+  const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
     throw new Error("w-address requires --vault <C...> or --keyfile <path>");
   }
@@ -873,16 +1067,273 @@ function handleWAddress(opts, keyfileData) {
   console.log(JSON.stringify(entries.length === 1 ? entries[0] : entries, null, 2));
 }
 
-async function handleReconcile(opts, keyfileData, secretTracker) {
-  if (!keyfileData) throw new Error("reconcile requires --keyfile <abs-path-outside-repo>");
-  const network = resolveNetwork(opts, keyfileData);
+async function handleKeygenCold(opts, secretTracker) {
+  if (!opts.outPath) {
+    throw new Error("keygen-cold requires --out <abs-path-outside-repo.enc.json>");
+  }
+  const outPath = assertOutsideRepo(opts.outPath, "cold keystore");
+  const network = opts.network || "mainnet";
+  if (network !== "mainnet" && network !== "testnet") {
+    throw new Error(`Invalid --network "${network}" (expected mainnet or testnet)`);
+  }
+  if (opts.vault && !StrKey.isValidContract(opts.vault)) {
+    throw new Error("--vault must be a valid C... contract ID");
+  }
+
+  const cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87);
+  secretTracker.buffers.push(cold87.secretKey);
+  const cold87HashHex = bytesToHex(await sha256Bytes(cold87.publicKey));
+  const pass = await resolvePassphrase({
+    envVar: "MUX204_COLD_PASSPHRASE",
+    promptLabel: "New passphrase for offline ML-DSA-87 cold recovery keystore: ",
+    confirm: true,
+  });
+
+  const ks = encryptKeystore({
+    role: KEYSTORE_ROLES.COLD,
+    network,
+    vaultContractId: opts.vault || "",
+    publicMeta: {
+      cold87HashHex,
+      cold87PublicKeyHex: bytesToHex(cold87.publicKey),
+    },
+    secretPayload: {
+      cold87PublicKeyHex: bytesToHex(cold87.publicKey),
+      cold87SecretKeyHex: bytesToHex(cold87.secretKey),
+      cold87HashHex,
+    },
+    passphrase: pass,
+  });
+  writeMode600Json(outPath, ks);
+  // Verify decrypt round-trip immediately
+  const check = decryptKeystore(JSON.parse(fs.readFileSync(outPath, "utf8")), pass);
+  if (check.cold87HashHex !== cold87HashHex) {
+    throw new Error("Cold keystore verification round-trip failed");
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        command: "keygen-cold",
+        role: KEYSTORE_ROLES.COLD,
+        network,
+        vaultContractId: opts.vault || "",
+        outPath,
+        cold87HashHex,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function handleSeal(opts) {
+  if (!opts.inPath) {
+    throw new Error("seal requires --in <plaintext-json-path>");
+  }
+  const inResolved = assertOutsideRepo(opts.inPath, "input keyfile");
+  if (!fs.existsSync(inResolved)) {
+    throw new Error(`Input file not found: ${inResolved}`);
+  }
+  const raw = JSON.parse(fs.readFileSync(inResolved, "utf8"));
+  if (isEncryptedKeystore(raw)) {
+    throw new Error(`Input file ${inResolved} is already an encrypted mux204 keystore`);
+  }
+
+  if (opts.payerMode) {
+    if (!opts.outPath) {
+      throw new Error("seal --payer requires --out <abs-path-outside-repo.enc.json>");
+    }
+    const outResolved = assertOutsideRepo(opts.outPath, "output payer keystore");
+    if (!raw.secretKey) {
+      throw new Error("Input payer JSON is missing secretKey field");
+    }
+    const network = opts.network || (raw.network === "testnet" ? "testnet" : "mainnet");
+    const pass = await resolvePassphrase({
+      envVar: "MUX204_PAYER_PASSPHRASE",
+      promptLabel: `New passphrase for ${path.basename(outResolved)}: `,
+      confirm: true,
+    });
+    const ks = encryptKeystore({
+      role: KEYSTORE_ROLES.PAYER,
+      network,
+      vaultContractId: "",
+      publicMeta: { publicKey: raw.publicKey || "" },
+      secretPayload: {
+        publicKey: raw.publicKey || "",
+        secretKey: raw.secretKey,
+      },
+      passphrase: pass,
+    });
+    writeMode600Json(outResolved, ks);
+    const verified = decryptKeystore(JSON.parse(fs.readFileSync(outResolved, "utf8")), pass);
+    if (verified.secretKey !== raw.secretKey) {
+      throw new Error("Payer keystore round-trip verification failed");
+    }
+    if (opts.shredSource) {
+      shredFileSync(inResolved);
+    }
+    console.log(
+      JSON.stringify(
+        {
+          command: "seal",
+          mode: "payer",
+          network,
+          publicKey: raw.publicKey || "",
+          outPath: outResolved,
+          shreddedSource: opts.shredSource,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (!opts.outDir) {
+    throw new Error("seal requires --out-dir <abs-path-outside-repo> (or --payer --out <file>)");
+  }
+  const outDir = assertOutsideRepo(opts.outDir, "output directory");
+  if (!StrKey.isValidContract(raw.vaultContractId || "")) {
+    throw new Error("Input vault JSON is missing a valid vaultContractId (C...)");
+  }
+  const network = opts.network || (raw.network === "testnet" ? "testnet" : "mainnet");
+  const vaultContractId = raw.vaultContractId;
+
+  const opPass = await resolvePassphrase({
+    envVar: "MUX204_OPERATOR_PASSPHRASE",
+    promptLabel: "New passphrase for operator-ml-dsa-44.enc.json: ",
+    confirm: true,
+  });
+  const sovPass = await resolvePassphrase({
+    envVar: "MUX204_SOVEREIGN_PASSPHRASE",
+    promptLabel: "New passphrase for sovereign-hybrid.enc.json: ",
+    confirm: true,
+  });
+  const hasColdSecret = Boolean(raw.cold87SecretKeyHex);
+  const coldPass = hasColdSecret
+    ? await resolvePassphrase({
+        envVar: "MUX204_COLD_PASSPHRASE",
+        promptLabel: "New passphrase for cold-recovery-ml-dsa-87.enc.json: ",
+        confirm: true,
+      })
+    : "";
+
+  const publicManifest = {
+    network,
+    vaultContractId,
+    sampleW1042: raw.sampleW1042 || "",
+    wasmHashHex: raw.wasmHashHex || "",
+    deployTxHash: raw.deployTxHash || "",
+    pqOnlyMode: Boolean(raw.pqOnlyMode),
+    edSovPublicKey: raw.edSovPublicKey || "",
+    pq65HashHex: raw.pq65HashHex || "",
+    opPq44IdHex: raw.opPq44IdHex || "",
+    cold87HashHex: raw.cold87HashHex || "",
+  };
+
+  const pubPath = path.join(outDir, "vault-public.json");
+  const opPath = path.join(outDir, "operator-ml-dsa-44.enc.json");
+  const sovPath = path.join(outDir, "sovereign-hybrid.enc.json");
+
+  writeMode644Json(pubPath, publicManifest);
+  writeMode600Json(
+    opPath,
+    encryptKeystore({
+      role: KEYSTORE_ROLES.OPERATOR,
+      network,
+      vaultContractId,
+      publicMeta: { opPq44IdHex: raw.opPq44IdHex || "", pq44PublicKeyHex: raw.pq44PublicKeyHex || "" },
+      secretPayload: {
+        pq44PublicKeyHex: raw.pq44PublicKeyHex || "",
+        pq44SecretKeyHex: raw.pq44SecretKeyHex || "",
+        opPq44IdHex: raw.opPq44IdHex || "",
+      },
+      passphrase: opPass,
+    }),
+  );
+  writeMode600Json(
+    sovPath,
+    encryptKeystore({
+      role: KEYSTORE_ROLES.SOVEREIGN,
+      network,
+      vaultContractId,
+      publicMeta: { edSovPublicKey: raw.edSovPublicKey || "", pq65HashHex: raw.pq65HashHex || "" },
+      secretPayload: {
+        edSovPublicKey: raw.edSovPublicKey || "",
+        edSovSecretKey: raw.edSovSecretKey || "",
+        pq65PublicKeyHex: raw.pq65PublicKeyHex || "",
+        pq65SecretKeyHex: raw.pq65SecretKeyHex || "",
+        pq65HashHex: raw.pq65HashHex || "",
+      },
+      passphrase: sovPass,
+    }),
+  );
+
+  // Verify decrypt round-trips BEFORE ever shredding source
+  const opCheck = decryptKeystore(JSON.parse(fs.readFileSync(opPath, "utf8")), opPass);
+  if (opCheck.opPq44IdHex !== (raw.opPq44IdHex || "")) {
+    throw new Error("Operator keystore verification round-trip failed");
+  }
+  const sovCheck = decryptKeystore(JSON.parse(fs.readFileSync(sovPath, "utf8")), sovPass);
+  if (sovCheck.pq65HashHex !== (raw.pq65HashHex || "")) {
+    throw new Error("Sovereign keystore verification round-trip failed");
+  }
+
+  const filesWritten = [pubPath, opPath, sovPath];
+  if (hasColdSecret) {
+    const coldPath = path.join(outDir, "cold-recovery-ml-dsa-87.enc.json");
+    writeMode600Json(
+      coldPath,
+      encryptKeystore({
+        role: KEYSTORE_ROLES.COLD,
+        network,
+        vaultContractId,
+        publicMeta: { cold87HashHex: raw.cold87HashHex || "", cold87PublicKeyHex: raw.cold87PublicKeyHex || "" },
+        secretPayload: {
+          cold87PublicKeyHex: raw.cold87PublicKeyHex || "",
+          cold87SecretKeyHex: raw.cold87SecretKeyHex || "",
+          cold87HashHex: raw.cold87HashHex || "",
+        },
+        passphrase: coldPass,
+      }),
+    );
+    const coldCheck = decryptKeystore(JSON.parse(fs.readFileSync(coldPath, "utf8")), coldPass);
+    if (coldCheck.cold87HashHex !== (raw.cold87HashHex || "")) {
+      throw new Error("Cold keystore verification round-trip failed");
+    }
+    filesWritten.push(coldPath);
+  }
+
+  if (opts.shredSource) {
+    shredFileSync(inResolved);
+  }
+
+  console.log(
+    JSON.stringify(
+      {
+        command: "seal",
+        mode: "vault-split",
+        network,
+        vaultContractId,
+        filesWritten,
+        shreddedSource: opts.shredSource,
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+async function handleReconcile(opts, vaultSecrets, secretTracker) {
+  const network = resolveNetwork(opts, vaultSecrets);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
-  const vaultId = keyfileData.vaultContractId;
+  const vaultId = vaultSecrets.vaultContractId;
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
   const pqOnlyMode = Boolean(
     await queryReadOnly(server, vaultId, "pq_only_mode", [], networkPassphrase),
   );
-  const signer = selectSigner(opts.signer, pqOnlyMode, keyfileData);
+  const signer = selectSigner(opts.signer, pqOnlyMode, vaultSecrets);
 
   let pending = [];
   if (opts.manual) {
@@ -978,7 +1429,7 @@ async function handleReconcile(opts, keyfileData, secretTracker) {
     return;
   }
 
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
+  const payer = await resolveFeePayer(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const seqMap = new Map();
@@ -987,7 +1438,7 @@ async function handleReconcile(opts, keyfileData, secretTracker) {
   for (const p of pending) {
     const txRes = await invokeWithVaultAuth(server, {
       vaultContractId: vaultId,
-      feePayerKp,
+      payer,
       method: "attribute_unallocated",
       args: [scAddr(p.sacContractId), scU64(p.muxId), scI128(p.amount), scBytes(p.refHash)],
       signPayload: signer.signPayload,
@@ -1020,8 +1471,7 @@ async function handleReconcile(opts, keyfileData, secretTracker) {
   );
 }
 
-async function handleTransferSub(opts, keyfileData, secretTracker) {
-  if (!keyfileData) throw new Error("transfer-sub requires --keyfile <abs-path-outside-repo>");
+async function handleTransferSub(opts, vaultSecrets, secretTracker) {
   if (opts.fromMux === null || opts.toMux === null) {
     throw new Error("transfer-sub requires --from-mux <id> and --to-mux <id>");
   }
@@ -1031,15 +1481,15 @@ async function handleTransferSub(opts, keyfileData, secretTracker) {
   if (opts.amount === null || opts.amount <= 0n) {
     throw new Error("transfer-sub requires positive --amount <stroops>");
   }
-  const network = resolveNetwork(opts, keyfileData);
+  const network = resolveNetwork(opts, vaultSecrets);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   const asset = resolveAssetSpec(opts.assets[0], network);
-  const vaultId = keyfileData.vaultContractId;
+  const vaultId = vaultSecrets.vaultContractId;
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
   const pqOnlyMode = Boolean(
     await queryReadOnly(server, vaultId, "pq_only_mode", [], networkPassphrase),
   );
-  const signer = selectSigner(opts.signer, pqOnlyMode, keyfileData);
+  const signer = selectSigner(opts.signer, pqOnlyMode, vaultSecrets);
 
   if (opts.dryRun) {
     console.log(
@@ -1062,12 +1512,12 @@ async function handleTransferSub(opts, keyfileData, secretTracker) {
     return;
   }
 
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
+  const payer = await resolveFeePayer(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const txRes = await invokeWithVaultAuth(server, {
     vaultContractId: vaultId,
-    feePayerKp,
+    payer,
     method: "transfer_sub",
     args: [scU64(opts.fromMux), scU64(opts.toMux), scAddr(asset.sacId), scI128(opts.amount)],
     signPayload: signer.signPayload,
@@ -1094,8 +1544,7 @@ async function handleTransferSub(opts, keyfileData, secretTracker) {
   );
 }
 
-async function handleWithdraw(opts, keyfileData, secretTracker) {
-  if (!keyfileData) throw new Error("withdraw requires --keyfile <abs-path-outside-repo>");
+async function handleWithdraw(opts, vaultSecrets, secretTracker) {
   const muxIds = parseMuxIds(opts.muxRaw);
   if (muxIds.length !== 1) throw new Error("withdraw requires exactly one --mux <id>");
   if (opts.assets.length !== 1) throw new Error("withdraw requires exactly one --asset <spec>");
@@ -1103,15 +1552,15 @@ async function handleWithdraw(opts, keyfileData, secretTracker) {
   if (opts.amount === null || opts.amount <= 0n) {
     throw new Error("withdraw requires positive --amount <stroops>");
   }
-  const network = resolveNetwork(opts, keyfileData);
+  const network = resolveNetwork(opts, vaultSecrets);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   const asset = resolveAssetSpec(opts.assets[0], network);
-  const vaultId = keyfileData.vaultContractId;
+  const vaultId = vaultSecrets.vaultContractId;
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
   const pqOnlyMode = Boolean(
     await queryReadOnly(server, vaultId, "pq_only_mode", [], networkPassphrase),
   );
-  const signer = selectSigner(opts.signer, pqOnlyMode, keyfileData, { allowOperator: true });
+  const signer = selectSigner(opts.signer, pqOnlyMode, vaultSecrets, { allowOperator: true });
 
   if (opts.dryRun) {
     console.log(
@@ -1135,12 +1584,12 @@ async function handleWithdraw(opts, keyfileData, secretTracker) {
     return;
   }
 
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
+  const payer = await resolveFeePayer(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const txRes = await invokeWithVaultAuth(server, {
     vaultContractId: vaultId,
-    feePayerKp,
+    payer,
     method: "withdraw_from_sub",
     args: [scU64(muxIds[0]), scAddr(asset.sacId), scAddr(opts.to), scI128(opts.amount)],
     signPayload: signer.signPayload,
@@ -1169,9 +1618,8 @@ async function handleWithdraw(opts, keyfileData, secretTracker) {
   );
 }
 
-async function handleSetOperator(opts, keyfileData, secretTracker) {
-  if (!keyfileData) throw new Error("set-operator requires --keyfile <abs-path-outside-repo>");
-  if (!keyfileData.opPq44Id) throw new Error("Keyfile missing opPq44IdHex");
+async function handleSetOperator(opts, vaultSecrets, secretTracker) {
+  if (!vaultSecrets.opPq44Id) throw new Error("Keystore missing opPq44IdHex");
   if (opts.assets.length !== 1) throw new Error("set-operator requires exactly one --asset <spec>");
   if (opts.perTxCap === null || opts.perTxCap <= 0n) {
     throw new Error("set-operator requires positive --per-tx-cap <stroops>");
@@ -1183,15 +1631,15 @@ async function handleSetOperator(opts, keyfileData, secretTracker) {
     throw new Error("--valid-days must be a positive number");
   }
 
-  const network = resolveNetwork(opts, keyfileData);
+  const network = resolveNetwork(opts, vaultSecrets);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   const asset = resolveAssetSpec(opts.assets[0], network);
-  const vaultId = keyfileData.vaultContractId;
+  const vaultId = vaultSecrets.vaultContractId;
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
   const pqOnlyMode = Boolean(
     await queryReadOnly(server, vaultId, "pq_only_mode", [], networkPassphrase),
   );
-  const signer = selectSigner(opts.signer, pqOnlyMode, keyfileData);
+  const signer = selectSigner(opts.signer, pqOnlyMode, vaultSecrets);
   const validUntilTs = BigInt(Math.floor(Date.now() / 1000) + Math.floor(opts.validDays * 86_400));
 
   if (opts.dryRun) {
@@ -1203,7 +1651,7 @@ async function handleSetOperator(opts, keyfileData, secretTracker) {
           network,
           vaultContractId: vaultId,
           signer: signer.scheme,
-          opPq44IdHex: bytesToHex(keyfileData.opPq44Id),
+          opPq44IdHex: bytesToHex(vaultSecrets.opPq44Id),
           asset,
           perTxCap: opts.perTxCap.toString(),
           dailyCap: opts.dailyCap.toString(),
@@ -1216,15 +1664,15 @@ async function handleSetOperator(opts, keyfileData, secretTracker) {
     return;
   }
 
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
+  const payer = await resolveFeePayer(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const txRes = await invokeWithVaultAuth(server, {
     vaultContractId: vaultId,
-    feePayerKp,
+    payer,
     method: "set_operator_policy",
     args: [
-      scBytes(keyfileData.opPq44Id),
+      scBytes(vaultSecrets.opPq44Id),
       scAddr(asset.sacId),
       scI128(opts.perTxCap),
       scI128(opts.dailyCap),
@@ -1254,10 +1702,10 @@ async function handleSetOperator(opts, keyfileData, secretTracker) {
   );
 }
 
-async function handleExtendTtl(opts, keyfileData, secretTracker) {
-  const network = resolveNetwork(opts, keyfileData);
+async function handleExtendTtl(opts, publicMeta, secretTracker) {
+  const network = resolveNetwork(opts, publicMeta);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
-  const vaultId = opts.vault || keyfileData?.vaultContractId || "";
+  const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
     throw new Error("extend-ttl requires --vault <C...> or --keyfile <path>");
   }
@@ -1265,9 +1713,11 @@ async function handleExtendTtl(opts, keyfileData, secretTracker) {
     resolveAssetSpec(s, network),
   );
   const muxIds = parseMuxIds(opts.muxRaw, []);
-  const pqKeys = keyfileData?.pq65Hash ? [scBytes(keyfileData.pq65Hash)] : [];
-  const edKeys = keyfileData?.edSovKp
-    ? [scBytes(Uint8Array.from(keyfileData.edSovKp.rawPublicKey()))]
+  const pqKeys = publicMeta?.public?.pq65HashHex
+    ? [scBytes(hexToBytes(publicMeta.public.pq65HashHex, "pq65HashHex"))]
+    : [];
+  const edKeys = publicMeta?.public?.edSovPublicKey
+    ? [scBytes(Uint8Array.from(StrKey.decodeEd25519PublicKey(publicMeta.public.edSovPublicKey)))]
     : [];
   const tokenVals = assets.map((a) => scAddr(a.sacId));
 
@@ -1291,8 +1741,8 @@ async function handleExtendTtl(opts, keyfileData, secretTracker) {
     return;
   }
 
+  const payer = await resolveFeePayer(network, opts, secretTracker, { allowRelayer: false });
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const txOpts = { networkPassphrase, inclusionFeeStroops, seqMap: new Map() };
@@ -1300,15 +1750,19 @@ async function handleExtendTtl(opts, keyfileData, secretTracker) {
 
   results.extendTtl = await submitStandardOp(
     server,
-    feePayerKp,
+    payer.feePayerKp,
     new Contract(vaultId).call("extend_ttl", scVec(pqKeys), scVec(edKeys), scVec(tokenVals)),
     txOpts,
   );
-  if (keyfileData?.opPq44Id) {
+  if (publicMeta?.public?.opPq44IdHex) {
     results.extendOperatorTtl = await submitStandardOp(
       server,
-      feePayerKp,
-      new Contract(vaultId).call("extend_operator_ttl", scBytes(keyfileData.opPq44Id), scVec(tokenVals)),
+      payer.feePayerKp,
+      new Contract(vaultId).call(
+        "extend_operator_ttl",
+        scBytes(hexToBytes(publicMeta.public.opPq44IdHex, "opPq44IdHex")),
+        scVec(tokenVals),
+      ),
       txOpts,
     );
   }
@@ -1317,7 +1771,7 @@ async function handleExtendTtl(opts, keyfileData, secretTracker) {
     for (const muxId of muxIds) {
       const subRes = await submitStandardOp(
         server,
-        feePayerKp,
+        payer.feePayerKp,
         new Contract(vaultId).call("extend_sub_ttl", scU64(muxId), scVec(tokenVals)),
         txOpts,
       );
@@ -1327,16 +1781,15 @@ async function handleExtendTtl(opts, keyfileData, secretTracker) {
   console.log(JSON.stringify({ command: "extend-ttl", network, vaultContractId: vaultId, results }, null, 2));
 }
 
-async function handleLockdown(opts, keyfileData, secretTracker) {
+async function handleLockdown(opts, vaultSecrets, secretTracker) {
   if (!opts.confirmLockdown) {
     throw new Error(
       "Refusing irreversible Q-Day Lockdown without --confirm-irreversible-lockdown flag. This permanently disables all classical Ed25519 sovereigns and operators on this vault.",
     );
   }
-  if (!keyfileData) throw new Error("lockdown requires --keyfile <abs-path-outside-repo>");
-  const network = resolveNetwork(opts, keyfileData);
+  const network = resolveNetwork(opts, vaultSecrets);
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
-  const vaultId = keyfileData.vaultContractId;
+  const vaultId = vaultSecrets.vaultContractId;
   const server = createFailoverRpcServer(resolveRpcUrls(opts, network), { timeout: 20_000 });
   const pqOnlyMode = Boolean(
     await queryReadOnly(server, vaultId, "pq_only_mode", [], networkPassphrase),
@@ -1344,7 +1797,7 @@ async function handleLockdown(opts, keyfileData, secretTracker) {
   if (pqOnlyMode) {
     throw new Error(`Vault ${vaultId} is already in PQ-only mode.`);
   }
-  const signer = selectSigner(opts.signer === "auto" ? "hybrid" : opts.signer, false, keyfileData);
+  const signer = selectSigner(opts.signer === "auto" ? "hybrid" : opts.signer, false, vaultSecrets);
 
   if (opts.dryRun) {
     console.log(
@@ -1363,12 +1816,12 @@ async function handleLockdown(opts, keyfileData, secretTracker) {
     return;
   }
 
-  const feePayerKp = await resolveFeePayerKeypair(network, opts, secretTracker);
+  const payer = await resolveFeePayer(network, opts, secretTracker);
   const feeStats = await server.getFeeStats();
   const inclusionFeeStroops = selectDynamicFeeStroops(feeStats);
   const txRes = await invokeWithVaultAuth(server, {
     vaultContractId: vaultId,
-    feePayerKp,
+    payer,
     method: "activate_pq_only_mode",
     args: [],
     signPayload: signer.signPayload,
@@ -1401,32 +1854,81 @@ async function main() {
 
   const secretTracker = { edKeypairs: [], buffers: [] };
   try {
-    const keyfileData = opts.keyfile ? loadVaultKeyfile(opts.keyfile, secretTracker) : null;
     switch (opts.command) {
-      case "status":
-        await handleStatus(opts, keyfileData);
+      case "status": {
+        const publicMeta = opts.keyfile ? loadPublicMetaFromKeyfile(opts.keyfile) : null;
+        await handleStatus(opts, publicMeta);
         break;
-      case "w-address":
-        handleWAddress(opts, keyfileData);
+      }
+      case "w-address": {
+        const publicMeta = opts.keyfile ? loadPublicMetaFromKeyfile(opts.keyfile) : null;
+        handleWAddress(opts, publicMeta);
         break;
-      case "reconcile":
-        await handleReconcile(opts, keyfileData, secretTracker);
+      }
+      case "extend-ttl": {
+        const publicMeta = opts.keyfile ? loadPublicMetaFromKeyfile(opts.keyfile) : null;
+        await handleExtendTtl(opts, publicMeta, secretTracker);
         break;
-      case "transfer-sub":
-        await handleTransferSub(opts, keyfileData, secretTracker);
+      }
+      case "keygen-cold":
+        await handleKeygenCold(opts, secretTracker);
         break;
-      case "withdraw":
-        await handleWithdraw(opts, keyfileData, secretTracker);
+      case "seal":
+        await handleSeal(opts);
         break;
-      case "set-operator":
-        await handleSetOperator(opts, keyfileData, secretTracker);
+      case "reconcile": {
+        if (!opts.keyfile) throw new Error("reconcile requires --keyfile <abs-path-outside-repo>");
+        const vaultSecrets = await loadVaultSecretsForRole(opts.keyfile, secretTracker, {
+          action: "reconcile",
+          requiredRole: "sovereign",
+        });
+        await handleReconcile(opts, vaultSecrets, secretTracker);
         break;
-      case "extend-ttl":
-        await handleExtendTtl(opts, keyfileData, secretTracker);
+      }
+      case "transfer-sub": {
+        if (!opts.keyfile) throw new Error("transfer-sub requires --keyfile <abs-path-outside-repo>");
+        const vaultSecrets = await loadVaultSecretsForRole(opts.keyfile, secretTracker, {
+          action: "transfer-sub",
+          requiredRole: "sovereign",
+        });
+        await handleTransferSub(opts, vaultSecrets, secretTracker);
         break;
-      case "lockdown":
-        await handleLockdown(opts, keyfileData, secretTracker);
+      }
+      case "withdraw": {
+        if (!opts.keyfile) throw new Error("withdraw requires --keyfile <abs-path-outside-repo>");
+        const requiredRole = opts.signer === "operator44" ? "any" : "sovereign";
+        const meta = loadPublicMetaFromKeyfile(opts.keyfile);
+        const allowAutoOperator = opts.signer === "auto" && meta.role === KEYSTORE_ROLES.OPERATOR;
+        const vaultSecrets = await loadVaultSecretsForRole(opts.keyfile, secretTracker, {
+          action: "withdraw",
+          requiredRole: allowAutoOperator ? "any" : requiredRole,
+        });
+        await handleWithdraw(opts, vaultSecrets, secretTracker);
         break;
+      }
+      case "set-operator": {
+        if (!opts.keyfile) throw new Error("set-operator requires --keyfile <abs-path-outside-repo>");
+        const vaultSecrets = await loadVaultSecretsForRole(opts.keyfile, secretTracker, {
+          action: "set-operator",
+          requiredRole: "sovereign",
+        });
+        await handleSetOperator(opts, vaultSecrets, secretTracker);
+        break;
+      }
+      case "lockdown": {
+        if (!opts.confirmLockdown) {
+          throw new Error(
+            "Refusing irreversible Q-Day Lockdown without --confirm-irreversible-lockdown flag. This permanently disables all classical Ed25519 sovereigns and operators on this vault.",
+          );
+        }
+        if (!opts.keyfile) throw new Error("lockdown requires --keyfile <abs-path-outside-repo>");
+        const vaultSecrets = await loadVaultSecretsForRole(opts.keyfile, secretTracker, {
+          action: "lockdown",
+          requiredRole: "sovereign",
+        });
+        await handleLockdown(opts, vaultSecrets, secretTracker);
+        break;
+      }
       default:
         throw new Error(`Unknown command "${opts.command}". Run with --help for usage.`);
     }

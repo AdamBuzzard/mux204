@@ -39,6 +39,23 @@ import {
   signMlDsa,
   submitOperations,
 } from "../packages/sdk/src/index.js";
+import {
+  KEYSTORE_ROLES,
+  decryptKeystore,
+  encryptKeystore,
+  isEncryptedKeystore,
+  resolvePassphrase,
+  writeMode600Json,
+  writeMode644Json,
+} from "./lib/keystore.mjs";
+
+function hexToBytesLocal(hex, label = "hex") {
+  const clean = String(hex ?? "").trim().replace(/^0x/i, "");
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error(`Invalid ${label} hex string`);
+  }
+  return Uint8Array.from(Buffer.from(clean, "hex"));
+}
 
 const FRIENDBOT_URL = "https://friendbot.stellar.org";
 const DEFAULT_TESTNET_RPC = "https://soroban-testnet.stellar.org";
@@ -63,6 +80,9 @@ function parseArgs(argv) {
     xlmCap: 500_000_000n,
     usdcCap: 500_000_000n,
     keyfileOut: "",
+    outDir: "",
+    coldRecoveryHash: "",
+    externalEd25519Pubkey: "",
     payerKeyfile: "",
     recoveryKeyfile: "",
     preflightOnly: false,
@@ -107,6 +127,15 @@ function parseArgs(argv) {
         break;
       case "--keyfile-out":
         opts.keyfileOut = next();
+        break;
+      case "--out-dir":
+        opts.outDir = next();
+        break;
+      case "--cold-recovery-hash":
+        opts.coldRecoveryHash = next().trim();
+        break;
+      case "--external-ed25519-pubkey":
+        opts.externalEd25519Pubkey = next().trim();
         break;
       case "--payer-keyfile":
         opts.payerKeyfile = next();
@@ -180,8 +209,11 @@ Options:
   --usdc-amount <stroops>         Canary secondary asset amount; 0 disables (default: 1000000 mainnet, 20000000 testnet)
   --xlm-cap <stroops>             deploy-treasury per-tx ML-DSA-44 XLM cap (default: 500000000 = 50 XLM)
   --usdc-cap <stroops>            deploy-treasury per-tx ML-DSA-44 secondary asset cap (default: 500000000)
-  --keyfile-out <abs-path>        Required for deploy-treasury; must be outside this repository
-  --payer-keyfile <abs-path>      Mainnet payer JSON ({ secretKey }) outside repo, mode 0600
+  --keyfile-out <abs-path>        Single-file output for deploy-treasury (outside repo; auto-encrypts if .enc.json)
+  --out-dir <abs-path>            Role-separated output dir for deploy-treasury (outside repo, encrypted .enc.json)
+  --cold-recovery-hash <64-hex>   Pre-generated offline ML-DSA-87 root SHA-256 hash (no cold key generated on host)
+  --external-ed25519-pubkey <G..> Hardware/off-box Ed25519 sovereign pubkey (skips local Ed25519 secret & setup)
+  --payer-keyfile <abs-path>      Mainnet payer keystore (.enc.json or legacy plaintext JSON) outside repo
   --recovery-keyfile <abs-path>   Optional temp canary keyfile (mode 0600), auto-deleted at 0 TVL
   --preflight-only                Verify RPC health, CAP-0088 headerXdr, feeStats, and WASM hash only
 `);
@@ -551,14 +583,30 @@ async function main() {
   const wasmHashHex = bytesToHex(wasmHash);
 
   let resolvedKeyfileOut = "";
+  let resolvedOutDir = "";
   let resolvedPayerKeyfile = "";
   let resolvedRecoveryKeyfile = "";
+  let externalColdHash = null;
+  let externalEdPubkeyBytes = null;
   const customAsset = parseCustomAsset(opts.asset || process.env.STELLAR_CANARY_ASSET || "");
-  if (opts.mode === "deploy-treasury") {
-    if (!opts.keyfileOut) {
-      throw new Error("--keyfile-out <abs-path-outside-repo> is required for --mode deploy-treasury");
+  if (opts.coldRecoveryHash) {
+    externalColdHash = hexToBytesLocal(opts.coldRecoveryHash, "--cold-recovery-hash");
+    if (externalColdHash.length !== 32) {
+      throw new Error("--cold-recovery-hash must be a 32-byte (64-character) hex SHA-256 digest");
     }
-    resolvedKeyfileOut = assertOutsideRepo(opts.keyfileOut);
+  }
+  if (opts.externalEd25519Pubkey) {
+    if (!StrKey.isValidEd25519PublicKey(opts.externalEd25519Pubkey)) {
+      throw new Error("--external-ed25519-pubkey must be a valid G... Ed25519 public key");
+    }
+    externalEdPubkeyBytes = Uint8Array.from(StrKey.decodeEd25519PublicKey(opts.externalEd25519Pubkey));
+  }
+  if (opts.mode === "deploy-treasury") {
+    if (!opts.outDir && !opts.keyfileOut) {
+      throw new Error("deploy-treasury requires --out-dir <abs-path> or --keyfile-out <abs-path> outside this repository");
+    }
+    if (opts.outDir) resolvedOutDir = assertOutsideRepo(opts.outDir);
+    if (opts.keyfileOut) resolvedKeyfileOut = assertOutsideRepo(opts.keyfileOut);
   }
   if (opts.payerKeyfile) {
     resolvedPayerKeyfile = assertOutsideRepo(opts.payerKeyfile);
@@ -601,7 +649,18 @@ async function main() {
             )}) are looser than 0600. Run: chmod 600 "${resolvedPayerKeyfile}"`,
           );
         }
-        const parsed = JSON.parse(fs.readFileSync(resolvedPayerKeyfile, "utf8"));
+        let parsed = JSON.parse(fs.readFileSync(resolvedPayerKeyfile, "utf8"));
+        if (isEncryptedKeystore(parsed)) {
+          const payerPass = await resolvePassphrase({
+            envVar: "MUX204_PAYER_PASSPHRASE",
+            promptLabel: `Enter passphrase for payer keystore (${path.basename(resolvedPayerKeyfile)}): `,
+          });
+          parsed = decryptKeystore(parsed, payerPass);
+        } else {
+          console.error(
+            `[warn] Legacy plaintext payer keyfile detected (${resolvedPayerKeyfile}). Seal & shred with: npm run vault:ops -- seal --payer --in "${resolvedPayerKeyfile}" --out "$HOME/.config/mux204/mainnet-payer.enc.json" --shred-source`,
+          );
+        }
         secret = typeof parsed?.secretKey === "string" ? parsed.secretKey.trim() : "";
         if (!secret) {
           throw new Error(`Payer keyfile missing secretKey field: ${resolvedPayerKeyfile}`);
@@ -629,15 +688,20 @@ async function main() {
       returnAddr = recipientKp.publicKey();
     }
 
-    const edSovKp = Keypair.random();
-    edKeypairs.push(edSovKp);
+    const edSovKp = externalEdPubkeyBytes ? null : Keypair.random();
+    if (edSovKp) edKeypairs.push(edSovKp);
+    const edSovRawPub = externalEdPubkeyBytes || Uint8Array.from(edSovKp.rawPublicKey());
+    const edSovPubStr = externalEdPubkeyBytes
+      ? opts.externalEd25519Pubkey
+      : edSovKp.publicKey();
     const pq65 = keygenMlDsa(PQ_SCHEME.MlDsa65);
     const pq44 = keygenMlDsa(PQ_SCHEME.MlDsa44);
-    const cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87);
-    pqKeypairs.push(pq65, pq44, cold87);
+    const cold87 = externalColdHash ? null : keygenMlDsa(PQ_SCHEME.MlDsa87);
+    pqKeypairs.push(pq65, pq44);
+    if (cold87) pqKeypairs.push(cold87);
 
     const pq65Hash = await sha256Bytes(pq65.publicKey);
-    const cold87Hash = await sha256Bytes(cold87.publicKey);
+    const cold87Hash = externalColdHash || (await sha256Bytes(cold87.publicKey));
     const xlmSacId = Asset.native().contractId(networkPassphrase);
     const txOpts = {
       networkPassphrase,
@@ -670,7 +734,7 @@ async function main() {
         wasmHash,
         salt,
         constructorArgs: [
-          scBytes(Uint8Array.from(edSovKp.rawPublicKey())),
+          scBytes(edSovRawPub),
           scU32(PQ_SCHEME.MlDsa65),
           scBytes(pq65.publicKey),
           scBytes(cold87Hash),
@@ -686,54 +750,188 @@ async function main() {
     console.log(`[deploy] Vault Contract ID: ${vaultContractId}`);
     console.log(`[deploy] Sample W... (#1042): ${w1042}`);
 
-    const hybridSign = makeHybridSigner({ edSovKp, pq65, pq65Hash });
+    const hybridSign = edSovKp ? makeHybridSigner({ edSovKp, pq65, pq65Hash }) : null;
     const sovPqSign = makeSovereignPqSigner({ pq65, pq65Hash });
     const validUntilTs = BigInt(Math.floor(Date.now() / 1000) + 86_400 * 90);
     const expectedOpPq44Id = await sha256Bytes(pq44.publicKey);
 
     if (opts.mode === "deploy-treasury") {
-      const keyPayload = {
+      const publicManifest = {
         network: opts.network,
         vaultContractId,
         sampleW1042: w1042,
         wasmHashHex,
         deployTxHash: deployTx.txHash,
         pqOnlyMode: false,
-        edSovPublicKey: edSovKp.publicKey(),
-        edSovSecretKey: edSovKp.secret(),
-        pq65PublicKeyHex: bytesToHex(pq65.publicKey),
-        pq65SecretKeyHex: bytesToHex(pq65.secretKey),
+        edSovPublicKey: edSovPubStr,
         pq65HashHex: bytesToHex(pq65Hash),
-        pq44PublicKeyHex: bytesToHex(pq44.publicKey),
-        pq44SecretKeyHex: bytesToHex(pq44.secretKey),
         opPq44IdHex: bytesToHex(expectedOpPq44Id),
-        cold87PublicKeyHex: bytesToHex(cold87.publicKey),
-        cold87SecretKeyHex: bytesToHex(cold87.secretKey),
         cold87HashHex: bytesToHex(cold87Hash),
       };
-      fs.mkdirSync(path.dirname(resolvedKeyfileOut), { recursive: true });
-      fs.writeFileSync(resolvedKeyfileOut, JSON.stringify(keyPayload, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
+
+      const writtenFiles = [];
+      if (resolvedOutDir) {
+        const opPass = await resolvePassphrase({
+          envVar: "MUX204_OPERATOR_PASSPHRASE",
+          promptLabel: "New passphrase for operator-ml-dsa-44.enc.json: ",
+          confirm: true,
+        });
+        const sovPass = await resolvePassphrase({
+          envVar: "MUX204_SOVEREIGN_PASSPHRASE",
+          promptLabel: "New passphrase for sovereign-hybrid.enc.json: ",
+          confirm: true,
+        });
+        const coldPass = cold87
+          ? await resolvePassphrase({
+              envVar: "MUX204_COLD_PASSPHRASE",
+              promptLabel: "New passphrase for cold-recovery-ml-dsa-87.enc.json: ",
+              confirm: true,
+            })
+          : "";
+
+        const pubPath = path.join(resolvedOutDir, "vault-public.json");
+        const opPath = path.join(resolvedOutDir, "operator-ml-dsa-44.enc.json");
+        const sovPath = path.join(resolvedOutDir, "sovereign-hybrid.enc.json");
+        writeMode644Json(pubPath, publicManifest);
+        writeMode600Json(
+          opPath,
+          encryptKeystore({
+            role: KEYSTORE_ROLES.OPERATOR,
+            network: opts.network,
+            vaultContractId,
+            publicMeta: { opPq44IdHex: bytesToHex(expectedOpPq44Id), pq44PublicKeyHex: bytesToHex(pq44.publicKey) },
+            secretPayload: {
+              pq44PublicKeyHex: bytesToHex(pq44.publicKey),
+              pq44SecretKeyHex: bytesToHex(pq44.secretKey),
+              opPq44IdHex: bytesToHex(expectedOpPq44Id),
+            },
+            passphrase: opPass,
+          }),
+        );
+        writeMode600Json(
+          sovPath,
+          encryptKeystore({
+            role: KEYSTORE_ROLES.SOVEREIGN,
+            network: opts.network,
+            vaultContractId,
+            publicMeta: {
+              edSovPublicKey: edSovPubStr,
+              pq65HashHex: bytesToHex(pq65Hash),
+              externalEd25519: Boolean(externalEdPubkeyBytes),
+            },
+            secretPayload: {
+              ...(edSovKp ? { edSovPublicKey: edSovKp.publicKey(), edSovSecretKey: edSovKp.secret() } : { edSovPublicKey: edSovPubStr }),
+              pq65PublicKeyHex: bytesToHex(pq65.publicKey),
+              pq65SecretKeyHex: bytesToHex(pq65.secretKey),
+              pq65HashHex: bytesToHex(pq65Hash),
+            },
+            passphrase: sovPass,
+          }),
+        );
+        writtenFiles.push(pubPath, opPath, sovPath);
+        if (cold87) {
+          const coldPath = path.join(resolvedOutDir, "cold-recovery-ml-dsa-87.enc.json");
+          writeMode600Json(
+            coldPath,
+            encryptKeystore({
+              role: KEYSTORE_ROLES.COLD,
+              network: opts.network,
+              vaultContractId,
+              publicMeta: { cold87HashHex: bytesToHex(cold87Hash), cold87PublicKeyHex: bytesToHex(cold87.publicKey) },
+              secretPayload: {
+                cold87PublicKeyHex: bytesToHex(cold87.publicKey),
+                cold87SecretKeyHex: bytesToHex(cold87.secretKey),
+                cold87HashHex: bytesToHex(cold87Hash),
+              },
+              passphrase: coldPass,
+            }),
+          );
+          writtenFiles.push(coldPath);
+        }
+        console.log(`[setup] Persisted role-separated encrypted keystores in ${resolvedOutDir}`);
+      } else {
+        const shouldEncrypt =
+          resolvedKeyfileOut.endsWith(".enc.json") || Boolean(process.env.MUX204_KEYSTORE_PASSPHRASE);
+        const secretPayload = {
+          ...(edSovKp ? { edSovPublicKey: edSovKp.publicKey(), edSovSecretKey: edSovKp.secret() } : { edSovPublicKey: edSovPubStr }),
+          pq65PublicKeyHex: bytesToHex(pq65.publicKey),
+          pq65SecretKeyHex: bytesToHex(pq65.secretKey),
+          pq65HashHex: bytesToHex(pq65Hash),
+          pq44PublicKeyHex: bytesToHex(pq44.publicKey),
+          pq44SecretKeyHex: bytesToHex(pq44.secretKey),
+          opPq44IdHex: bytesToHex(expectedOpPq44Id),
+          ...(cold87
+            ? {
+                cold87PublicKeyHex: bytesToHex(cold87.publicKey),
+                cold87SecretKeyHex: bytesToHex(cold87.secretKey),
+                cold87HashHex: bytesToHex(cold87Hash),
+              }
+            : { cold87HashHex: bytesToHex(cold87Hash) }),
+        };
+        if (shouldEncrypt) {
+          const pass = await resolvePassphrase({
+            envVar: "MUX204_KEYSTORE_PASSPHRASE",
+            promptLabel: `New passphrase for ${path.basename(resolvedKeyfileOut)}: `,
+            confirm: true,
+          });
+          writeMode600Json(
+            resolvedKeyfileOut,
+            encryptKeystore({
+              role: KEYSTORE_ROLES.BUNDLE,
+              network: opts.network,
+              vaultContractId,
+              publicMeta: publicManifest,
+              secretPayload,
+              passphrase: pass,
+            }),
+          );
+          console.log(`[setup] Persisted encrypted keystore (mode 0600) before operator registration: ${resolvedKeyfileOut}`);
+        } else {
+          console.error(
+            `[warn] Writing legacy plaintext keyfile (${resolvedKeyfileOut}). Prefer --out-dir or .enc.json, or run: npm run vault:ops -- seal`,
+          );
+          writeMode600Json(resolvedKeyfileOut, { ...publicManifest, ...secretPayload });
+          console.log(`[setup] Persisted keyfile (mode 0600) before operator registration: ${resolvedKeyfileOut}`);
+        }
+        writtenFiles.push(resolvedKeyfileOut);
+      }
+
+      if (!hybridSign) {
+        console.log(
+          JSON.stringify(
+            {
+              mode: "deploy-treasury",
+              network: opts.network,
+              vaultContractId,
+              sampleW1042: w1042,
+              wasmHashHex,
+              deployTxHash: deployTx.txHash,
+              setOperatorTxHash: null,
+              note: "External Ed25519 sovereign pubkey supplied; complete set_operator / set_operator_policy with hardware Hybrid AND signature.",
+              pqOnlyMode: false,
+              pq65HashHex: bytesToHex(pq65Hash),
+              opPq44IdHex: bytesToHex(expectedOpPq44Id),
+              cold87HashHex: bytesToHex(cold87Hash),
+              filesWritten: writtenFiles,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+
+      console.log("[setup] Registering OperatorMlDsa44...");
+      const setOpTx = await invokeWithVaultAuth(server, {
+        vaultContractId,
+        feePayerKp: deployerKp,
+        method: "set_operator",
+        args: [scU32(OPERATOR_SCHEME.MlDsa44), scBytes(pq44.publicKey)],
+        signPayload: hybridSign,
+        ...txOpts,
       });
-      fs.chmodSync(resolvedKeyfileOut, 0o600);
-      console.log(`[setup] Persisted keyfile (mode 0600) before operator registration: ${resolvedKeyfileOut}`);
-    }
+      const opPq44Id = Uint8Array.from(scValToNative(setOpTx.returnValue));
 
-    console.log("[setup] Registering OperatorMlDsa44...");
-    const setOpTx = await invokeWithVaultAuth(server, {
-      vaultContractId,
-      feePayerKp: deployerKp,
-      method: "set_operator",
-      args: [scU32(OPERATOR_SCHEME.MlDsa44), scBytes(pq44.publicKey)],
-      signPayload: hybridSign,
-      ...txOpts,
-    });
-    const opPq44Id = Uint8Array.from(scValToNative(setOpTx.returnValue));
-    const opSign = makeOpMlDsa44Signer({ pq44, opPq44Id });
-
-    const customAsset = parseCustomAsset(opts.asset || process.env.STELLAR_CANARY_ASSET || "");
-    if (opts.mode === "deploy-treasury") {
       await invokeWithVaultAuth(server, {
         vaultContractId,
         feePayerKp: deployerKp,
@@ -780,7 +978,7 @@ async function main() {
             pq65HashHex: bytesToHex(pq65Hash),
             opPq44IdHex: bytesToHex(opPq44Id),
             cold87HashHex: bytesToHex(cold87Hash),
-            keyfileWritten: resolvedKeyfileOut,
+            filesWritten: writtenFiles,
           },
           null,
           2,
@@ -788,6 +986,18 @@ async function main() {
       );
       return;
     }
+
+    console.log("[setup] Registering OperatorMlDsa44...");
+    const setOpTx = await invokeWithVaultAuth(server, {
+      vaultContractId,
+      feePayerKp: deployerKp,
+      method: "set_operator",
+      args: [scU32(OPERATOR_SCHEME.MlDsa44), scBytes(pq44.publicKey)],
+      signPayload: hybridSign,
+      ...txOpts,
+    });
+    const opPq44Id = Uint8Array.from(scValToNative(setOpTx.returnValue));
+    const opSign = makeOpMlDsa44Signer({ pq44, opPq44Id });
 
     // ── Canary Mode: Disposable Multi-Asset Zero-TVL Proof ──
     if (resolvedRecoveryKeyfile) {

@@ -1,0 +1,14 @@
+name = "mux204-gas-relayer"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+STELLAR_NETWORK = "mainnet"
+STELLAR_RPC_URL = "https://mainnet.sorobanrpc.com"
+ALLOWED_VAULT_IDS = "C_REPLACE_WITH_YOUR_VAULT_ID"
+MAX_TOTAL_FEE_STROOPS = "2500000"
+
+# Set secrets via Wrangler (never commit values):
+#   wrangler secret put FEE_PAYER_SECRET
+#   wrangler secret put RELAYER_AUTH_TOKEN

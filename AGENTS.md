@@ -7,7 +7,7 @@ Operational rules for coding agents and maintainers working in `mux204`.
 - `crates/mux204-verifier`: Pure `#![no_std]` FIPS 204 `ML-DSA`, Hybrid `AND`, CAP-0067 mux-id, and `CAP-0088-safe` sliding/per-ledger cap verification helpers.
 - `crates/mux204`: Core Soroban omnibus treasury (`__check_auth`, `W...` accounting, timelocked upgrades, cold recovery, operator generation wipes).
 - `packages/sdk`: `@mux204/sdk` browser/Node ESM library + `types/index.d.ts` + `test/sdk.test.mjs`.
-- `apps/web`: Zero-wallet Vite terminal serving static assets plus pinned `apps/web/public/mux204.wasm`.
+- `apps/web`: Vite web app (Live Demo, Personal Vault, and Proofs) serving static assets plus pinned `apps/web/public/mux204.wasm`, `llms.txt`, and `agent-guide.json`.
 - `scripts/verify-proofs.mjs` & `scripts/testnet-spike.mjs`: Live Stellar Testnet verification and proof scripts.
 
 ## Pinned Toolchain
@@ -36,10 +36,16 @@ npm run verify:proofs
 4. **CAP-0067 Allowlist Filters (`packages/sdk/src/cap67.js`):** Always filter events via `buildCap67DepositFilters` and fail closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`).
 5. **WASM Parity & No Unwraps:** Keep `apps/web/public/mux204.wasm` synced (`npm run sync:wasm`) and preserve `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`.
 
-## Web Terminal & Browser Policy
+## Web App & Browser Policy
 
 - **Browser Support:** Target Baseline Widely Available APIs. Pair progressive enhancements (`focusgroup`, `hidden="until-found"`, `light-dark()`) with lightweight native fallbacks (`apps/web/src/main.js`).
 - **Accessibility Floor (WCAG 2.1 AA):** Enforce `>= 0.8125rem` (`13px`) font size, `>= 44px` interactive controls/inputs, `4.5:1` light/dark contrast, `prefers-reduced-motion`, and non-color indicators.
+
+## Automated Verification & Discovery
+
+- **Discovery guides:** `apps/web/public/llms.txt` and `apps/web/public/agent-guide.json` (linked from `apps/web/index.html` `<head>`).
+- **Recommended browser workflow:** Open `?mode=demo&view=audit` so all 15 `[data-testid="step-S01".."step-S15"]` entries mount simultaneously, click `[data-testid="btn-run-all"]`, wait for `<main data-suite-status="complete">`, click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`), and parse visible `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`). Raw DOM scripts can also read hidden `#mux204-verification-json-inline` via `textContent`.
+- **Expected rejections:** Steps `S03`, `S07`, `S08`, `S11`, `S12` report `data-step-status="verified-blocked"` (`verified: true`); `S14` reports `passed` with `#6 InvalidSigner` inside its post-recovery diff block.
 
 ## Security & Privacy Hygiene
 

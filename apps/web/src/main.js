@@ -34,6 +34,7 @@ import {
   MISSION_STEPS,
   MISSION_STEP_MAP,
   getCompletedCount,
+  getFailedCount,
   getStepLockReason,
   isStepCompleted,
   serializeSafeVerificationReport,
@@ -204,24 +205,51 @@ function getSafeReportPayload() {
   }
 }
 
+function announceStatus(msg) {
+  const el = document.getElementById("mux204-sr-status");
+  if (!el || !msg) return;
+  el.textContent = String(msg).replace(/\bS[A-Z2-7]{55}\b/g, "[REDACTED_SEED]");
+}
+
 function syncRootTelemetryAttributes() {
   const main = document.getElementById("main-content");
   if (!main) return;
   const doneCount = getCompletedCount(appState.stepResults);
+  const failedCount = getFailedCount(appState.stepResults);
+  const allVerified = doneCount === MISSION_STEPS.length;
+  const effectiveSuiteStatus =
+    appState.autoTourStatus === "running" || appState.autoTourStatus === "paused" || appState.autoTourStatus === "error"
+      ? appState.autoTourStatus
+      : allVerified && !appState.busyAction
+        ? "complete"
+        : "idle";
   const st = appState.session?.state ?? null;
   main.setAttribute("data-mux204-mode", appState.topMode);
-  main.setAttribute("data-suite-status", appState.autoTourStatus);
+  main.setAttribute("data-mux204-view", appState.demoView);
+  main.setAttribute("data-mux204-active-step", appState.activeExhibitId || "welcome");
+  main.setAttribute("data-mux204-busy", appState.busyAction || "idle");
+  main.setAttribute("data-suite-status", effectiveSuiteStatus);
   main.setAttribute("data-suite-passed", String(doneCount));
+  main.setAttribute("data-suite-failed", String(failedCount));
   main.setAttribute("data-suite-total", String(MISSION_STEPS.length));
+  main.setAttribute("data-mux204-all-verified", String(allVerified));
   if (st) {
     main.setAttribute("data-mux204-wasm-verified", String(st.matchesPinnedWasm === true));
     main.setAttribute("data-mux204-pq-only", String(Boolean(st.pqOnlyMode)));
     main.setAttribute("data-mux204-epoch", String(st.signerEpoch ?? 0));
     main.setAttribute("data-mux204-solvency-xlm-delta", st.xlmDelta?.toString() ?? "0");
     main.setAttribute("data-mux204-solvency-tusd-delta", st.tusdDelta?.toString() ?? "0");
+  } else {
+    main.removeAttribute("data-mux204-wasm-verified");
+    main.removeAttribute("data-mux204-pq-only");
+    main.removeAttribute("data-mux204-epoch");
+    main.removeAttribute("data-mux204-solvency-xlm-delta");
+    main.removeAttribute("data-mux204-solvency-tusd-delta");
   }
   if (appState.session?.vaultContractId) {
     main.setAttribute("data-mux204-vault-id", appState.session.vaultContractId);
+  } else {
+    main.removeAttribute("data-mux204-vault-id");
   }
 }
 
@@ -423,8 +451,14 @@ function syncTopUrl(nextMode) {
     url.searchParams.set("mode", nextMode);
     if (nextMode === "demo" && appState.demoView === "audit") {
       url.searchParams.set("view", "audit");
+      url.searchParams.delete("step");
     } else {
       url.searchParams.delete("view");
+      if (nextMode === "demo" && appState.activeExhibitId && appState.activeExhibitId !== "welcome") {
+        url.searchParams.set("step", appState.activeExhibitId);
+      } else {
+        url.searchParams.delete("step");
+      }
     }
     window.history.replaceState(null, "", url.toString());
   } catch {
@@ -530,12 +564,14 @@ function setStageIndicator(stage, detail = {}) {
       stageBeats.innerHTML = appState.stageTrace
         .map((item, idx) => {
           const cls =
-            item?.tone === "blocked"
-              ? "beat-pill beat-pill-defense"
-              : idx === appState.stageTrace.length - 1
-                ? "beat-pill beat-pill-active"
-                : "beat-pill";
-          return `<span class="${cls}">${escapeHtml(item?.label ?? item)}</span>`;
+            item?.tone === "error"
+              ? "beat-pill beat-pill-error"
+              : item?.tone === "blocked"
+                ? "beat-pill beat-pill-defense"
+                : idx === appState.stageTrace.length - 1
+                  ? "beat-pill beat-pill-active"
+                  : "beat-pill";
+          return `<span class="${cls}"${item?.tone === "error" ? ' data-stage-outcome="runtime-error"' : item?.tone === "blocked" ? ' data-stage-outcome="expected-defense"' : ""}>${escapeHtml(item?.label ?? item)}</span>`;
         })
         .join("");
     }
@@ -546,13 +582,27 @@ function markStageBlocked(err, customLabel = null) {
   let label = customLabel;
   if (!label) {
     if (err?.contractErrorCode != null) {
-      label = `Blocked ✓ (#${err.contractErrorCode} ${err.contractErrorName || ""})`.trim();
+      label = `Rejected ✓ (#${err.contractErrorCode} ${err.contractErrorName || ""})`.trim();
     } else {
-      const msg = String(err?.message || err || "Error").replace(/\s+/g, " ").trim();
-      label = `Note: ${msg.length > 34 ? `${msg.slice(0, 31)}…` : msg}`;
+      const msg = String(err?.message || err || "Rejected").replace(/\s+/g, " ").trim();
+      label = `Rejected ✓: ${msg.length > 34 ? `${msg.slice(0, 31)}…` : msg}`;
     }
   }
   const entry = { label, tone: "blocked" };
+  const last = appState.stageTrace[appState.stageTrace.length - 1];
+  if (last && typeof last.label === "string" && last.label.endsWith("…")) {
+    appState.stageTrace[appState.stageTrace.length - 1] = entry;
+  } else {
+    appState.stageTrace.push(entry);
+    if (appState.stageTrace.length > 5) appState.stageTrace.shift();
+  }
+  renderPipelineIndicator();
+}
+
+function markStageFailed(err) {
+  const msg = String(err?.message || err || "Error").replace(/\s+/g, " ").trim();
+  const label = `Error: ${msg.length > 34 ? `${msg.slice(0, 31)}…` : msg}`;
+  const entry = { label, tone: "error" };
   const last = appState.stageTrace[appState.stageTrace.length - 1];
   if (last && typeof last.label === "string" && last.label.endsWith("…")) {
     appState.stageTrace[appState.stageTrace.length - 1] = entry;
@@ -575,12 +625,14 @@ function renderPipelineIndicator() {
       const label = typeof item === "string" ? item : item?.label ?? "";
       const tone = typeof item === "object" ? item?.tone : null;
       const cls =
-        tone === "blocked"
-          ? "beat-pill beat-pill-defense"
-          : i === appState.stageTrace.length - 1
-            ? "beat-pill beat-pill-active"
-            : "beat-pill";
-      return `<span class="${cls}">${escapeHtml(label)}</span>`;
+        tone === "error"
+          ? "beat-pill beat-pill-error"
+          : tone === "blocked"
+            ? "beat-pill beat-pill-defense"
+            : i === appState.stageTrace.length - 1
+              ? "beat-pill beat-pill-active"
+              : "beat-pill";
+      return `<span class="${cls}"${tone === "error" ? ' data-stage-outcome="runtime-error"' : tone === "blocked" ? ' data-stage-outcome="expected-defense"' : ""}>${escapeHtml(label)}</span>`;
     })
     .join("");
 }
@@ -607,8 +659,8 @@ function renderReceiptLog() {
       appState.topMode === "wallet"
         ? "No wallet transactions yet. Connect Varial or LOBSTR Signer in Personal Vault to record live receipts."
         : appState.topMode === "proofs"
-          ? "Read-only proof explorer active. Switch to Showroom to execute live Testnet exhibits."
-          : "No session transactions yet. Start the Guided Proof Tour in Showroom to record live Stellar Testnet receipts.";
+          ? "Read-only proof explorer active. Switch to Live Demo to run Testnet steps."
+          : "No session transactions yet. Run a test step in Live Demo to record live Stellar Testnet receipts.";
     el.innerHTML = `<p class="diff-caption">${escapeHtml(emptyMsg)}</p>`;
     return;
   }
@@ -636,7 +688,7 @@ function renderReceiptLog() {
             ${
               r.txHash
                 ? `<a href="${explorerTxUrl(r.txHash, r.network || "testnet")}" target="_blank" rel="noopener noreferrer" class="num">StellarExpert ↗ ${escapeHtml(shortStr(r.txHash, 10, 10))}</a>`
-                : `<span class="num mono-meta">Simulated in Pass-2 enforce (0 gas spent)</span>`
+                : `<span class="num mono-meta">Rejected in simulation (0 XLM fee spent)</span>`
             }
             ${
               r.closeTimeMs
@@ -654,10 +706,18 @@ function updateLiveLedgerClock(ledgerSeq, closeTimeMs) {
   const el = document.getElementById("live-ledger-clock");
   if (!el) return;
   if (!closeTimeMs) {
+    el.removeAttribute("data-ledger-seq");
+    el.removeAttribute("data-close-time-ms");
+    el.removeAttribute("title");
     el.innerHTML = `<span class="ledger-dot" aria-hidden="true"></span><span class="num">Syncing…</span>`;
     return;
   }
-  el.innerHTML = `<span class="ledger-dot" aria-hidden="true"></span><span class="num">#${formatInt(ledgerSeq)} · ms ${escapeHtml(closeTimeMs)}</span>`;
+  const msNum = Number(closeTimeMs);
+  const utcTime = Number.isFinite(msNum) && msNum > 0 ? `${new Date(msNum).toISOString().slice(11, 23)} UTC` : `ms ${closeTimeMs}`;
+  el.setAttribute("data-ledger-seq", String(ledgerSeq));
+  el.setAttribute("data-close-time-ms", String(closeTimeMs));
+  el.setAttribute("title", `CAP-0088 closeTimeMs: ${closeTimeMs}`);
+  el.innerHTML = `<span class="ledger-dot" aria-hidden="true"></span><span class="num">#${formatInt(ledgerSeq)} · ${escapeHtml(utcTime)}</span>`;
 }
 
 function wireCopyButtons(root) {
@@ -700,6 +760,7 @@ function selectExhibit(nextId, { focusHeading = false } = {}) {
   transitionView(dir, () => {
     appState.activeExhibitId = nextId;
     appState.demoView = "focus";
+    syncTopUrl(appState.topMode);
     renderShowroom();
     if (focusHeading) {
       document.getElementById("plinth-heading")?.focus?.() ||
@@ -716,7 +777,7 @@ function wireCodecInputs(root) {
     const out = document.getElementById("w-inspector-decoded");
     if (out) {
       out.innerHTML = renderTitaniumKeycardHtml(appState.inspectorWInput.trim(), {
-        label: "DECODED CAP-0084 ANATOMY",
+        label: "Decoded CAP-0084 Address",
       });
     }
   });
@@ -735,7 +796,7 @@ function wireCodecInputs(root) {
       );
       out.innerHTML = `
         <div class="diff-lens-header">
-          <span class="placard-label">ENCODED W... ADDRESS</span>
+          <span class="placard-label">Encoded W... Address</span>
           <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encoded)}">Copy W...</button>
         </div>
         <div class="num w-full-code">${escapeHtml(encoded)}</div>
@@ -849,7 +910,7 @@ async function runStepAction(stepId) {
         summary: `Vault ${shortStr(session.vaultContractId, 8, 8)} deployed from pinned 39,753 B WASM (SHA-256 verified on-chain).`,
       };
       addReceipt({
-        title: "Exhibit 01 — Isolated Protocol 30 Vault Deployed",
+        title: "Step 01 — Testnet Vault Deployed",
         statusLabel: "✓ DEPLOYED",
         tone: "emerald",
         txHash: session.deployTxHash,
@@ -861,7 +922,7 @@ async function runStepAction(stepId) {
     }
 
     case "S02": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const res = await runStep1DepositAndReconcile(s, 1042n, setStageIndicator);
       updateLiveLedgerClock(res.attrTusd.ledger, res.attrTusd.closeTimeMs);
       appState.stepResults.S02 = {
@@ -874,10 +935,10 @@ async function runStepAction(stepId) {
         txBytes: res.attrTusd.txBytes,
         feeChargedStroops: res.attrTusd.feeChargedStroops,
         sigCapture: res.attrTusd.sigCapture,
-        summary: `Passive XLM (${shortStr(res.xlmTx.txHash, 6, 6)}) + TUSD mint (${shortStr(res.tusdTx.txHash, 6, 6)}) reconciled to Sub #1042 with Δ = 0.`,
+        summary: `Passive XLM (${shortStr(res.xlmTx.txHash, 6, 6)}) and TUSD mint (${shortStr(res.tusdTx.txHash, 6, 6)}) attributed to #1042 with delta 0.`,
       };
       addReceipt({
-        title: "Exhibit 02 — W... #1042 Multi-Asset Deposit & CAP-0067 Reconcile",
+        title: "Step 02 — W... #1042 Deposit & CAP-0067 Reconcile",
         statusLabel: "✓ RECONCILED",
         tone: "emerald",
         txHash: res.attrTusd.txHash,
@@ -889,22 +950,22 @@ async function runStepAction(stepId) {
     }
 
     case "S03": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const spoofResult = await runFakeSacSpoofCheck(s);
       if (spoofResult.accepted) {
-        throw new Error("Expected spoofed SAC event to be rejected.");
+        throw new Error("Expected untrusted SAC event to be rejected.");
       }
       console.info("mux204 verified defense S03:", spoofResult.reason);
-      markStageBlocked(null, `Spoof Blocked ✓ (${spoofResult.reason})`);
+      markStageBlocked(null, `Rejected ✓ (${spoofResult.reason})`);
       appState.stepResults.S03 = {
         status: "verified-blocked",
         observedErrorName: spoofResult.reason,
         spoofResult,
-        summary: `Forged SAC ${shortStr(spoofResult.fakeSacId, 8, 8)} rejected fail-closed with ${spoofResult.reason}.`,
+        summary: `Untrusted contract ${shortStr(spoofResult.fakeSacId, 8, 8)} rejected locally with ${spoofResult.reason}.`,
       };
       addReceipt({
-        title: "Exhibit 03 — CAP-0067 Fake-SAC Spoof Deflected",
-        statusLabel: "✓ BLOCKED",
+        title: "Step 03 — Untrusted SAC Event Rejected",
+        statusLabel: "✓ REJECTED",
         tone: "defense",
         summary: appState.stepResults.S03.summary,
       });
@@ -912,7 +973,7 @@ async function runStepAction(stepId) {
     }
 
     case "S04": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const res = await runClassicalEd25519OperatorPayout(s, 1042n, 20_000_000n, setStageIndicator);
       appState.stepResults.S04 = {
         status: "passed",
@@ -923,10 +984,10 @@ async function runStepAction(stepId) {
         txBytes: res.txBytes,
         feeChargedStroops: res.feeChargedStroops,
         sigCapture: res.sigCapture,
-        summary: `Classical baseline pinned: ${formatInt(res.cpuInstructions)} CPU (${formatPct(res.cpuInstructions, MAX_TX_CPU)}) · ${formatInt(res.txBytes)} B · ${formatStroops(BigInt(res.feeChargedStroops))} XLM.`,
+        summary: `Ed25519 baseline recorded: ${formatInt(res.cpuInstructions)} CPU (${formatPct(res.cpuInstructions, MAX_TX_CPU)}), ${formatInt(res.txBytes)} B, ${formatStroops(BigInt(res.feeChargedStroops))} XLM.`,
       };
       addReceipt({
-        title: "Exhibit 04 — Classical Ed25519 Baseline (2 XLM)",
+        title: "Step 04 — Classical Ed25519 Baseline (2 XLM)",
         statusLabel: "✓ BASELINE",
         tone: "emerald",
         txHash: res.txHash,
@@ -938,7 +999,7 @@ async function runStepAction(stepId) {
     }
 
     case "S05": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const res = await runInternalSubTransfer(
         s,
         { fromMuxId: 1042n, toMuxId: 2001n, asset: "XLM", amountStroops: 50_000_000n },
@@ -953,10 +1014,10 @@ async function runStepAction(stepId) {
         txBytes: res.txBytes,
         feeChargedStroops: res.feeChargedStroops,
         sigCapture: res.sigCapture,
-        summary: `Moved 5.0000000 XLM from #1042 → #2001 purely in storage (0 SAC calls, Δ = 0).`,
+        summary: `Moved 5.0000000 XLM from #1042 to #2001 inside storage (no SAC transfer, delta 0).`,
       };
       addReceipt({
-        title: "Exhibit 05 — Zero-SAC Internal Transfer (#1042 → #2001)",
+        title: "Step 05 — Internal Transfer (#1042 → #2001)",
         statusLabel: "✓ TRANSFERRED",
         tone: "emerald",
         txHash: res.txHash,
@@ -968,7 +1029,7 @@ async function runStepAction(stepId) {
     }
 
     case "S06": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       let res;
       try {
         res = await runTriggerQDayLockdown(s, setStageIndicator);
@@ -993,10 +1054,10 @@ async function runStepAction(stepId) {
         txBytes: res.txBytes,
         feeChargedStroops: res.feeChargedStroops,
         sigCapture: res.sigCapture,
-        summary: `Monotonic Q-Day Lockdown sealed in 1 tx — classical Ed25519 signers are now permanently disabled.`,
+        summary: `Post-quantum-only mode activated in 1 transaction; classical Ed25519 signers are now disabled inside __check_auth.`,
       };
       addReceipt({
-        title: "Exhibit 06 — 1-Tx Q-Day Lockdown Sealed",
+        title: "Step 06 — Post-Quantum-Only Mode Activated",
         statusLabel: "✓ PQ-ONLY SEALED",
         tone: "amber",
         txHash: res.txHash,
@@ -1008,25 +1069,25 @@ async function runStepAction(stepId) {
     }
 
     case "S07": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       try {
         await runClassicalEd25519OperatorPayout(s, 1042n, 10_000_000n, setStageIndicator);
         throw new Error("Expected PqOnlyModeActive rejection but call succeeded.");
       } catch (err) {
         if (err?.contractErrorCode !== 8) throw err;
         console.info("mux204 verified defense S07:", err.contractErrorCode, err.contractErrorName);
-        const diffData = extractDiffData("Attack 1: Classical Ed25519 Key Rejected Post-Lockdown", err);
+        const diffData = extractDiffData("Test: Classical Ed25519 Key Rejected in PQ-Only Mode", err);
         markStageBlocked(err);
         appState.stepResults.S07 = {
           status: "verified-blocked",
           observedErrorCode: err.contractErrorCode,
           observedErrorName: err.contractErrorName || "PqOnlyModeActive",
           diffData,
-          summary: `Pass-2 enforce blocked classical Ed25519 key → Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "PqOnlyModeActive"}.`,
+          summary: `Pass-2 enforce rejected classical Ed25519 key with Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "PqOnlyModeActive"}.`,
         };
         addReceipt({
-          title: "Exhibit 07 — Classical Ed25519 Attack Blocked",
-          statusLabel: `✓ BLOCKED (#${err.contractErrorCode})`,
+          title: "Step 07 — Classical Ed25519 Rejected",
+          statusLabel: `✓ REJECTED (#${err.contractErrorCode})`,
           tone: "defense",
           summary: appState.stepResults.S07.summary,
         });
@@ -1035,25 +1096,25 @@ async function runStepAction(stepId) {
     }
 
     case "S08": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       try {
         await runDirectSacBypassAttack(s, setStageIndicator);
         throw new Error("Expected DirectExternalCallForbidden rejection.");
       } catch (err) {
         if (err?.contractErrorCode !== 4) throw err;
         console.info("mux204 verified defense S08:", err.contractErrorCode, err.contractErrorName);
-        const diffData = extractDiffData("Attack 2: Direct External SAC.transfer(vault, ...) Bypass Blocked", err);
+        const diffData = extractDiffData("Test: Direct External SAC.transfer(vault, ...) Rejected", err);
         markStageBlocked(err);
         appState.stepResults.S08 = {
           status: "verified-blocked",
           observedErrorCode: err.contractErrorCode,
           observedErrorName: err.contractErrorName || "DirectExternalCallForbidden",
           diffData,
-          summary: `Even with a valid Sovereign signature, direct SAC bypass was blocked → Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "DirectExternalCallForbidden"}.`,
+          summary: `Direct external SAC call rejected despite valid sovereign signature: Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "DirectExternalCallForbidden"}.`,
         };
         addReceipt({
-          title: "Exhibit 08 — Direct External SAC Bypass Blocked",
-          statusLabel: `✓ BLOCKED (#${err.contractErrorCode})`,
+          title: "Step 08 — Direct External SAC Bypass Rejected",
+          statusLabel: `✓ REJECTED (#${err.contractErrorCode})`,
           tone: "defense",
           summary: appState.stepResults.S08.summary,
         });
@@ -1062,7 +1123,7 @@ async function runStepAction(stepId) {
     }
 
     case "S09": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const res = await runSovereignMlDsa65Payout(s, 1042n, 100_000_000n, setStageIndicator);
       appState.stepResults.S09 = {
         status: "passed",
@@ -1074,10 +1135,10 @@ async function runStepAction(stepId) {
         feeChargedStroops: res.feeChargedStroops,
         signMs: res.sigCapture?.signMs ?? res.signMs,
         sigCapture: res.sigCapture,
-        summary: `Pure ML-DSA-65 (3,309 B sig in ${res.sigCapture?.signMs ?? res.signMs} ms) • ${formatInt(res.cpuInstructions)} CPU (${formatPct(res.cpuInstructions, MAX_TX_CPU)}) • ${formatStroops(BigInt(res.feeChargedStroops))} XLM.`,
+        summary: `ML-DSA-65 payout settled (3,309 B signature in ${res.sigCapture?.signMs ?? res.signMs} ms, ${formatInt(res.cpuInstructions)} CPU (${formatPct(res.cpuInstructions, MAX_TX_CPU)}), ${formatStroops(BigInt(res.feeChargedStroops))} XLM).`,
       };
       addReceipt({
-        title: "Exhibit 09 — Pure ML-DSA-65 Sovereign Payout (10 XLM)",
+        title: "Step 09 — Sovereign ML-DSA-65 Payout (10 XLM)",
         statusLabel: "✓ CONFIRMED PQ",
         tone: "emerald",
         txHash: res.txHash,
@@ -1089,7 +1150,7 @@ async function runStepAction(stepId) {
     }
 
     case "S10": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const xlmRes = await runOperatorMlDsa44Payout(
         s,
         { muxId: 1042n, asset: "XLM", amountStroops: 50_000_000n },
@@ -1104,6 +1165,11 @@ async function runStepAction(stepId) {
         status: "passed",
         txHash: xlmRes.txHash,
         secondaryTxHash: tusdRes.txHash,
+        secondaryMetrics: {
+          cpuInstructions: tusdRes.cpuInstructions,
+          txBytes: tusdRes.txBytes,
+          feeChargedStroops: tusdRes.feeChargedStroops,
+        },
         ledger: xlmRes.ledger,
         closeTimeMs: xlmRes.closeTimeMs,
         cpuInstructions: xlmRes.cpuInstructions,
@@ -1111,10 +1177,10 @@ async function runStepAction(stepId) {
         feeChargedStroops: xlmRes.feeChargedStroops,
         signMs: xlmRes.sigCapture?.signMs ?? xlmRes.signMs,
         sigCapture: xlmRes.sigCapture,
-        summary: `5 XLM + 8 TUSD bounded ML-DSA-44 payouts confirmed (XLM ${formatInt(xlmRes.cpuInstructions)} CPU / ${formatStroops(BigInt(xlmRes.feeChargedStroops))} XLM; TUSD ${formatInt(tusdRes.cpuInstructions)} CPU).`,
+        summary: `5 XLM and 8 TUSD ML-DSA-44 operator payouts confirmed (XLM ${formatInt(xlmRes.cpuInstructions)} CPU, ${formatStroops(BigInt(xlmRes.feeChargedStroops))} XLM; TUSD ${formatInt(tusdRes.cpuInstructions)} CPU).`,
       };
       addReceipt({
-        title: "Exhibit 10 — Bounded ML-DSA-44 Payouts (5 XLM + 8 TUSD)",
+        title: "Step 10 — ML-DSA-44 Operator Payouts (5 XLM + 8 TUSD)",
         statusLabel: "✓ CONFIRMED PQ OP",
         tone: "emerald",
         txHash: xlmRes.txHash,
@@ -1126,7 +1192,7 @@ async function runStepAction(stepId) {
     }
 
     case "S11": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       try {
         await runOperatorMlDsa44Payout(
           s,
@@ -1138,7 +1204,7 @@ async function runStepAction(stepId) {
         if (err?.contractErrorCode !== 13) throw err;
         console.info("mux204 verified defense S11:", err.contractErrorCode, err.contractErrorName);
         const diffData = extractDiffData(
-          "Attack 3: Authentic ML-DSA-44 Over Per-Tx Cap (6.0000001 XLM > 6.0000000 Cap)",
+          "Test: ML-DSA-44 Payout Above Per-Tx Limit (6.0000001 XLM > 6.0000000 Limit)",
           err,
         );
         markStageBlocked(err);
@@ -1147,11 +1213,11 @@ async function runStepAction(stepId) {
           observedErrorCode: err.contractErrorCode,
           observedErrorName: err.contractErrorName || "PerTxCapExceeded",
           diffData,
-          summary: `Over-cap request rejected cleanly inside __check_auth → Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "PerTxCapExceeded"}.`,
+          summary: `Over-limit request rejected inside __check_auth with Error(Contract, #${err.contractErrorCode}) ${err.contractErrorName || "PerTxCapExceeded"}.`,
         };
         addReceipt({
-          title: "Exhibit 11 — Over-Cap Operator Attack Blocked",
-          statusLabel: `✓ BLOCKED (#${err.contractErrorCode})`,
+          title: "Step 11 — Over-Limit Payout Rejected",
+          statusLabel: `✓ REJECTED (#${err.contractErrorCode})`,
           tone: "defense",
           summary: appState.stepResults.S11.summary,
         });
@@ -1160,7 +1226,7 @@ async function runStepAction(stepId) {
     }
 
     case "S12": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const { proposeTx, blockedErr } = await runTimelockedUpgradeTest(s, setStageIndicator);
       if (!blockedErr || blockedErr.contractErrorCode !== 37) {
         throw blockedErr ?? new Error("Expected Error(Contract, #37) UpgradeTimelocked.");
@@ -1180,11 +1246,11 @@ async function runStepAction(stepId) {
         observedErrorName: blockedErr.contractErrorName || "UpgradeTimelocked",
         diffData,
         sigCapture: proposeTx.sigCapture,
-        summary: `Upgrade proposed (${shortStr(proposeTx.txHash, 8, 8)}); immediate execute_upgrade blocked with Error(Contract, #${blockedErr.contractErrorCode}) ${blockedErr.contractErrorName || "UpgradeTimelocked"}.`,
+        summary: `Upgrade proposed (${shortStr(proposeTx.txHash, 8, 8)}); immediate execute_upgrade rejected with Error(Contract, #${blockedErr.contractErrorCode}) ${blockedErr.contractErrorName || "UpgradeTimelocked"}.`,
       };
       addReceipt({
-        title: "Exhibit 12 — 7-Day Timelock Enforced",
-        statusLabel: `✓ PROPOSED / BLOCKED (#${blockedErr.contractErrorCode})`,
+        title: "Step 12 — 7-Day Upgrade Timelock Verified",
+        statusLabel: `✓ PROPOSED / REJECTED (#${blockedErr.contractErrorCode})`,
         tone: "defense",
         txHash: proposeTx.txHash,
         ledger: proposeTx.ledger,
@@ -1195,7 +1261,7 @@ async function runStepAction(stepId) {
     }
 
     case "S13": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       const res = await runClawbackAndReconcile(s, 1042n, 50_000_000n, setStageIndicator);
       appState.stepResults.S13 = {
         status: "passed",
@@ -1209,10 +1275,10 @@ async function runStepAction(stepId) {
         deficitDelta: res.deficitState.tusdDelta,
         finalDelta: res.finalState.tusdDelta,
         sigCapture: res.reconcileTx.sigCapture,
-        summary: `Issuer burned 5 TUSD (${shortStr(res.clawbackTx.txHash, 6, 6)}, deficit Δ ${formatStroops(res.deficitState.tusdDelta)}); reconcile_clawback restored Δ ${formatStroops(res.finalState.tusdDelta)} exact.`,
+        summary: `Issuer clawed back 5 TUSD (${shortStr(res.clawbackTx.txHash, 6, 6)}, deficit ${formatStroops(res.deficitState.tusdDelta)}); reconcile_clawback restored delta ${formatStroops(res.finalState.tusdDelta)}.`,
       };
       addReceipt({
-        title: "Exhibit 13 — TUSD Clawback & Solvency Restored",
+        title: "Step 13 — TUSD Clawback Reconciled",
         statusLabel: "✓ RESTORED (Δ 0)",
         tone: "emerald",
         txHash: res.reconcileTx.txHash,
@@ -1224,7 +1290,7 @@ async function runStepAction(stepId) {
     }
 
     case "S14": {
-      if (!s) throw new Error("Deploy Exhibit 01 first.");
+      if (!s) throw new Error("Deploy Step 01 first.");
       let recRes;
       try {
         recRes = await runColdRecoveryMlDsa87(s, setStageIndicator);
@@ -1265,7 +1331,7 @@ async function runStepAction(stepId) {
         summary: `81× cold key revealed (Epoch 0 → 1); old Epoch-0 sovereign rejected with Error(Contract, #${oldErr.contractErrorCode}) ${oldErr.contractErrorName || "InvalidSigner"}.`,
       };
       addReceipt({
-        title: "Exhibit 14 — 81× ML-DSA-87 Cold Recovery & Epoch-0 Revoked",
+        title: "Step 14 — ML-DSA-87 Cold Recovery & Epoch-0 Revoked",
         statusLabel: "✓ EPOCH 1 / OLD #6",
         tone: "emerald",
         txHash: recRes.txHash,
@@ -1290,7 +1356,7 @@ async function runStepAction(stepId) {
         summary: `Offline round-trip exact: (${shortStr(cId, 8, 6)}, #${decoded.muxId}) → ${shortStr(encoded, 10, 8)} → CRC16 0x${decoded.crc16Hex.toUpperCase()}.`,
       };
       addReceipt({
-        title: "Exhibit 15 — Offline CAP-0084 W... Round-Trip Verified",
+        title: "Step 15 — Offline CAP-0084 W... Round-Trip Verified",
         statusLabel: "✓ CODEC EXACT",
         tone: "emerald",
         summary: appState.stepResults.S15.summary,
@@ -1299,7 +1365,7 @@ async function runStepAction(stepId) {
     }
 
     default:
-      throw new Error(`Unknown exhibit ID: ${stepId}`);
+      throw new Error(`Unknown step ID: ${stepId}`);
   }
 }
 
@@ -1320,6 +1386,10 @@ async function executeMissionStep(stepId, { fromAutoTour = false } = {}) {
 
   try {
     await runStepAction(stepId);
+    const doneRes = appState.stepResults[stepId];
+    announceStatus(
+      `Step ${String(step.number).padStart(2, "0")} complete (${doneRes?.status}): ${doneRes?.summary ?? step.title}`,
+    );
     return true;
   } catch (err) {
     resyncDeployerSequence(appState.session);
@@ -1327,11 +1397,13 @@ async function executeMissionStep(stepId, { fromAutoTour = false } = {}) {
     appState.stepResults[stepId] = {
       ...(appState.stepResults[stepId] ?? {}),
       status: "failed",
+      failureMessage: msg,
       summary: msg,
     };
-    markStageBlocked(err);
+    markStageFailed(err);
+    announceStatus(`Step ${String(step.number).padStart(2, "0")} failed: ${msg}`);
     addReceipt({
-      title: `Exhibit ${String(step.number).padStart(2, "0")} failed`,
+      title: `Step ${String(step.number).padStart(2, "0")} failed`,
       statusLabel: "✕ RETRY NEEDED",
       tone: "crimson",
       summary: msg,
@@ -1387,6 +1459,7 @@ async function startOrResumeAutoTour() {
   }
 
   appState.autoTourStatus = "complete";
+  announceStatus("All 15 Protocol 30 checks completed.");
   syncRootTelemetryAttributes();
   renderShowroom();
 }
@@ -1718,7 +1791,8 @@ async function runWalletBusy(actionName, fn) {
     bumpWalletIdleTimer();
   } catch (err) {
     walletState.error = err instanceof Error ? err.message : String(err);
-    markStageBlocked(err);
+    markStageFailed(err);
+    announceStatus(`Wallet action failed: ${walletState.error}`);
     addReceipt({
       title: `Wallet action (${actionName})`,
       statusLabel: "✕ ERROR",
@@ -1958,10 +2032,24 @@ function renderWalletTab() {
     else renderWalletTab();
   });
 
-  el.querySelectorAll("[data-wallet-subtab]").forEach((btn) => {
+  const walletSubtabs = Array.from(el.querySelectorAll("[data-wallet-subtab]"));
+  walletSubtabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => {
       walletState.activeSubTab = btn.getAttribute("data-wallet-subtab");
       renderWalletTab();
+    });
+    btn.addEventListener("keydown", (evt) => {
+      let nextIdx = -1;
+      if (evt.key === "ArrowRight") nextIdx = (idx + 1) % walletSubtabs.length;
+      else if (evt.key === "ArrowLeft") nextIdx = (idx - 1 + walletSubtabs.length) % walletSubtabs.length;
+      else if (evt.key === "Home") nextIdx = 0;
+      else if (evt.key === "End") nextIdx = walletSubtabs.length - 1;
+      if (nextIdx === -1) return;
+      evt.preventDefault();
+      const targetTab = walletSubtabs[nextIdx];
+      walletState.activeSubTab = targetTab.getAttribute("data-wallet-subtab");
+      renderWalletTab();
+      document.getElementById(targetTab.id)?.focus?.();
     });
   });
   el.querySelectorAll("[data-set-move-mode]").forEach((btn) => {
@@ -2303,8 +2391,8 @@ function renderWalletTab() {
       });
       walletState.lockdownConfirm = "";
       addReceipt({
-        title: `1-Tx Q-Day Lockdown (${walletState.network})`,
-        statusLabel: "✓ PQ-ONLY SEALED",
+        title: `Post-Quantum-Only Mode (${walletState.network})`,
+        statusLabel: "✓ PQ-ONLY",
         tone: "amber",
         network: walletState.network,
         txHash: res.txHash,
@@ -2361,6 +2449,7 @@ function hydrateFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const mode = (params.get("mode") || "").toLowerCase();
     const view = (params.get("view") || "").toLowerCase();
+    const stepParam = (params.get("step") || "").toUpperCase();
     const network = (params.get("network") || "").toLowerCase();
     const vault = (params.get("vault") || "").trim().slice(0, 64);
     const mux = (params.get("mux") || "").trim().slice(0, 256);
@@ -2372,7 +2461,12 @@ function hydrateFromUrl() {
     if (asset) appState.inspectForm.extraAsset = asset;
     if (symbol) appState.inspectForm.extraSymbol = symbol;
 
-    if (view === "audit") appState.demoView = "audit";
+    if (view === "audit") {
+      appState.demoView = "audit";
+    } else if (/^S(0[1-9]|1[0-5])$/.test(stepParam) && MISSION_STEP_MAP.has(stepParam)) {
+      appState.activeExhibitId = stepParam;
+      appState.demoView = "focus";
+    }
 
     if (vault && StrKey.isValidContract(vault)) {
       appState.inspectForm.vaultId = vault;

@@ -61,7 +61,7 @@ test("prerequisite locking and active recommendation advance cleanly", () => {
   assert.equal(getActiveRecommendedStepId(empty, null), "S01");
   assert.equal(getStepLockReason(MISSION_STEP_MAP.get("S01"), empty, null), null);
   assert.equal(getStepLockReason(MISSION_STEP_MAP.get("S15"), empty, null), null);
-  assert.match(getStepLockReason(MISSION_STEP_MAP.get("S06"), empty, null), /Exhibit 04/);
+  assert.match(getStepLockReason(MISSION_STEP_MAP.get("S06"), empty, null), /Step 04/);
 
   const afterS01 = { S01: { status: "passed" } };
   assert.equal(getActiveRecommendedStepId(afterS01, null), "S02");
@@ -72,7 +72,7 @@ test("prerequisite locking and active recommendation advance cleanly", () => {
   const afterS02 = { S01: { status: "passed" }, S02: { status: "passed" } };
   assert.match(
     getStepLockReason(MISSION_STEP_MAP.get("S04"), afterS02, lockedSession),
-    /PQ-Only/,
+    /PQ-only/,
   );
 
   // If vault already reached Epoch 1, S10/S11/S12 warn superseded when unrun.
@@ -86,7 +86,7 @@ test("prerequisite locking and active recommendation advance cleanly", () => {
   };
   assert.match(
     getStepLockReason(MISSION_STEP_MAP.get("S10"), afterS06, recoveredSession),
-    /Epoch 0/,
+    /Epoch-0/,
   );
   assert.equal(getCompletedCount(afterS06), 6);
 });
@@ -155,16 +155,65 @@ test("verification report strictly allowlists public fields and strips injected 
 
   assert.equal(report.schema, REPORT_SCHEMA);
   assert.equal(report.summary.completedSteps, 2);
+  assert.equal(report.summary.failedSteps, 0);
+  assert.equal(report.summary.negativeSecurityTestsTotal, 6);
+  assert.equal(report.summary.negativeSecurityTestsVerified, 0);
   assert.equal(report.summary.totalSteps, 15);
   assert.deepEqual(report.summary.livePqOperatorDelta, {
     cpuDelta: 991_938,
     bytesDelta: 2_356,
     feeStroopsDelta: 5_434,
   });
+  const s10Report = report.steps.find((s) => s.id === "S10");
+  assert.equal(s10Report.verified, true);
+  assert.equal(s10Report.isNegativeSecurityTest, false);
+  assert.equal(s10Report.outcomeCategory, "onchain_confirmed");
+  assert.ok(s10Report.protocolProof.method.includes("withdraw_from_sub"));
   assert.ok(!json.includes(fakeSeed));
   assert.ok(!json.includes("super-secret-passphrase"));
   assert.ok(!json.includes("secretKey"));
   assert.ok(assertReportHasNoSecrets(json));
+
+  // Verify dual-layer negative-test fields and failureMessage seed redaction.
+  const mixed = buildVerificationReport({
+    wasmSha256: "0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5",
+    stepResults: {
+      S07: {
+        status: "verified-blocked",
+        observedErrorCode: 8,
+        observedErrorName: "PqOnlyModeActive",
+        summary: "Rejected with #8 PqOnlyModeActive.",
+        diffData: { simulationPass: 2, diagnosticEventsCount: 6 },
+      },
+      S10: {
+        status: "passed",
+        secondaryMetrics: { cpuInstructions: 4_507_235, txBytes: 4_376, feeChargedStroops: 931_111 },
+      },
+      S01: {
+        status: "failed",
+        failureMessage: `RPC error near ${fakeSeed}`,
+        summary: `Failed near ${fakeSeed}`,
+      },
+    },
+  });
+  assert.equal(mixed.summary.failedSteps, 1);
+  assert.equal(mixed.summary.negativeSecurityTestsVerified, 1);
+  const s07 = mixed.steps.find((s) => s.id === "S07");
+  assert.equal(s07.verified, true);
+  assert.equal(s07.isNegativeSecurityTest, true);
+  assert.equal(s07.outcomeCategory, "expected_security_block");
+  assert.equal(s07.protocolProof.simulationPass, 2);
+  assert.equal(s07.protocolProof.diagnosticEventsCount, 6);
+  const s01 = mixed.steps.find((s) => s.id === "S01");
+  assert.equal(s01.outcomeCategory, "runtime_error");
+  assert.ok(!s01.failureMessage.includes(fakeSeed));
+  assert.ok(s01.failureMessage.includes("[REDACTED_SEED]"));
+  assert.deepEqual(mixed.steps.find((s) => s.id === "S10").secondaryMetrics, {
+    cpuInstructions: 4_507_235,
+    txBytes: 4_376,
+    feeChargedStroops: 931_111,
+  });
+  assert.ok(assertReportHasNoSecrets(JSON.stringify(mixed)));
 
   assert.deepEqual(computeBaselineDelta(stepResults.S04, stepResults.S10), {
     cpuDelta: 991_938,

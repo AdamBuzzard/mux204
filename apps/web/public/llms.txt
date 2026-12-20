@@ -1,30 +1,38 @@
-# mux204 — Stellar Protocol 30 Post-Quantum Omnibus Treasury Terminal
+# mux204: Stellar Protocol 30 Post-Quantum Treasury
 
-> Clean-room MIT / Apache-2.0 reference implementation demonstrating CAP-0084 `W...` virtual sub-accounts, CAP-0067 event reconciliation, CAP-0087 native NIST FIPS 204 `ML-DSA` verification inside `__check_auth`, and CAP-0088 millisecond ledger clocks.
+> Open-source (MIT / Apache-2.0) reference implementation of CAP-0084 `W...` virtual sub-accounts, CAP-0067 deposit reconciliation, CAP-0087 native NIST FIPS 204 `ML-DSA` authorization inside `__check_auth`, and CAP-0088 millisecond ledger clocks.
+
+## Verified Protocol 30 Metrics
+- Isolated `ml_dsa_65_verify` host cost: `~2.54M` CPU (`~2.72M` with `Val` deserialization), vs. `3.00M` CPU for `secp256r1` passkeys.
+- Full end-to-end pure `ML-DSA-65` payout: `~5.19M` CPU (`1.30%` of the `400M` limit), `4,740 B`, `~0.0022 XLM` fee.
+- Live `ML-DSA-44` operator delta vs. classical Ed25519 (first-write `OperatorSpend`): `+991,938` CPU (`+0.25%`) and `+5,434` stroops (`+0.0005434 XLM`).
+- On-chain cold key storage (`ML-DSA-87`): `2,592 B` public key committed as a `32 B` SHA-256 hash (`81×` smaller at rest).
+- Sub-account receive reserve: `0 XLM` per user `W...` address (vs. `150,000+ XLM` locked for `100,000` classic `G...` accounts with one trustline each).
 
 ## Modes (URL Parameters)
-- `?mode=demo` — Default interactive **Showroom** (15 sequential live Testnet exhibits, zero wallet required, browser RAM keys funded by Friendbot).
-- `?mode=demo&view=audit` — **Verification Checklist (All 15)** displaying all 15 steps simultaneously with direct execution buttons and inline proofs.
-- `?mode=wallet` — **Personal Vault** (connect Varial/Freighter or LOBSTR Signer + 1-tap WebAuthn `PRF` passkey unlock; supports Testnet and Mainnet).
-- `?mode=proofs` — **Verified Proofs & Explorer** (instant <1s read-only pinned Testnet proof matrix, zero-TVL Mainnet Canary, and Inspect Any Vault).
-- `?mode=inspect&network=mainnet&vault=<C...>&mux=1042,2001` — Deep link straight to any deployed vault's live solvency telemetry.
+- `?mode=demo`: Live Demo (15 sequential Testnet verification steps; ephemeral keys stay in browser RAM and are funded by Friendbot; no wallet required).
+- `?mode=demo&view=audit`: Recommended automation entry — Checklist view displaying all 15 steps on one page with direct run buttons, TX links, and inline error diffs.
+- `?mode=demo&step=S01`: Deep link straight to any individual step (`S01` through `S15`).
+- `?mode=wallet`: Personal Vault (connect Varial/Freighter or LOBSTR, then unlock in-memory `ML-DSA` keys with a WebAuthn `PRF` passkey; supports Testnet and optional Mainnet signing).
+- `?mode=proofs`: Proofs & Vault Inspector (read-only pinned Testnet proof table, zero-TVL Mainnet canary, and live inspection for any deployed `mux204` contract).
+- `?mode=inspect&network=mainnet&vault=<C...>&mux=1042,2001`: Direct read-only view of a specific vault's balances and solvency state.
 
-## Autonomous AI Evaluator Selectors
+## Automation & Verification Selectors
 - Top-level mode tabs: `[data-testid="mode-demo"]`, `[data-testid="mode-wallet"]`, `[data-testid="mode-proofs"]`
-- Root telemetry attributes on `<main>`: `data-mux204-mode`, `data-suite-status`, `data-suite-passed`, `data-suite-total`, `data-mux204-wasm-verified`, `data-mux204-pq-only`, `data-mux204-epoch`
+- Root telemetry attributes on `<main>`: `data-mux204-mode`, `data-mux204-view`, `data-mux204-active-step`, `data-mux204-busy`, `data-suite-status`, `data-suite-passed`, `data-suite-failed`, `data-suite-total`, `data-mux204-all-verified`, `data-mux204-vault-id`, `data-mux204-wasm-verified`, `data-mux204-pq-only`, `data-mux204-epoch`, `data-mux204-solvency-xlm-delta`, `data-mux204-solvency-tusd-delta`
 - Scorecard: `[data-testid="judge-scorecard"]` (`data-verified`, `data-total="15"`)
-- Auto-Tour trigger: `[data-testid="btn-run-all"]` (cooperative pause: `[data-testid="btn-pause-suite"]`)
-- Audit Sheet toggle: `[data-testid="toggle-audit-sheet"]`
-- Individual exhibits: `[data-testid="step-S01"]` through `[data-testid="step-S15"]` (and rail jumps `[data-testid="rail-step-S01"]`..`"rail-step-S15"`)
-- Live machine-readable report: `#mux204-verification-json` and `#mux204-verification-json-inline` (`schema: "mux204.verification-report.v1"`)
-- Report export button: `[data-testid="btn-export-report"]` (strict public-field allowlist — zero secret seeds ever included)
+- Run-all trigger: `[data-testid="btn-run-all"]` (cooperative pause: `[data-testid="btn-pause-suite"]`)
+- Checklist toggle: `[data-testid="toggle-audit-sheet"]`
+- Individual steps: `[data-testid="step-S01"]` through `[data-testid="step-S15"]` (in `?mode=demo&view=audit`, all 15 mount simultaneously; rail buttons `[data-testid="rail-step-S01"]`..`"rail-step-S15"` always mount)
+- Live JSON report: click `[data-testid="btn-export-report"]` (or `#btn-open-report-dialog`) and read visible `#mux204-verification-json` (`schema: "mux204.verification-report.v1"`). Raw Playwright/DOM scripts can also read hidden `#mux204-verification-json-inline` via `textContent` (sandboxed browser agents that redact hidden DOM nodes should use the visible modal).
+- Report export button: `[data-testid="btn-export-report"]` (public fields only; secret keys are never included)
 
-## Note on Expected Negative Security Tests
-Exhibits `S03` (`UNTRUSTED_CONTRACT_ID`), `S07` (`Error(Contract, #8) PqOnlyModeActive`), `S08` (`Error(Contract, #4) DirectExternalCallForbidden`), `S11` (`Error(Contract, #13) PerTxCapExceeded`), and `S12` (`Error(Contract, #37) UpgradeTimelocked`) intentionally trigger Soroban rejections and report `data-step-status="verified-blocked"`. Exhibit `S14` completes `81×` cold recovery (`data-step-status="passed"`) while its inline post-recovery diff block confirms the wiped Epoch-0 key is rejected with `Error(Contract, #6) InvalidSigner` (`data-mux204-verified-block="true"`). These are passing security defenses, not application errors.
+## Expected Security Rejections
+Steps `S03` (`UNTRUSTED_CONTRACT_ID`), `S07` (`Error(Contract, #8) PqOnlyModeActive`), `S08` (`Error(Contract, #4) DirectExternalCallForbidden`), `S11` (`Error(Contract, #13) PerTxCapExceeded`), and `S12` (`Error(Contract, #37) UpgradeTimelocked`) intentionally trigger rejections and report `data-step-status="verified-blocked"` (`verified: true`, `outcomeCategory: "expected_security_block"`). Step `S14` completes `ML-DSA-87` cold recovery (`data-step-status="passed"`) while its inline post-recovery diff block confirms the revoked Epoch-0 key is rejected with `Error(Contract, #6) InvalidSigner` (`data-mux204-verified-block="true"`). These are expected passing checks, not application errors.
 
 ## Pinned On-Chain References
-- Hardened WASM (`39,753` B, `wasm32v1-none`): SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5`
-- Pinned Testnet Spike Vault: `CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`
+- Pinned WASM (`39,753` B, `wasm32v1-none`): SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5`
+- Pinned Testnet Vault: `CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`
 - Zero-TVL Mainnet Canary Vault: `CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB`
 - Repository: `https://github.com/AdamBuzzard/mux204`
 - Structured Guide: `./agent-guide.json`

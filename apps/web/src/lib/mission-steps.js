@@ -1,52 +1,58 @@
 /**
- * Pure Protocol 30 Mission DAG (5 Acts, 15 sequential capabilities) and
- * allowlist-projected cryptographic verification report builder.
+ * Protocol 30 verification steps (5 chapters, 15 sequential checks) and
+ * allowlist-projected report builder.
  *
- * Strictly zero browser/DOM imports so Node unit tests exercise this module directly.
+ * Zero browser/DOM imports so Node unit tests exercise this module directly.
  */
 
 export const REPORT_SCHEMA = "mux204.verification-report.v1";
+
+export const NEGATIVE_SECURITY_STEP_IDS = Object.freeze([
+  "S03",
+  "S07",
+  "S08",
+  "S11",
+  "S12",
+  "S14",
+]);
+
+const NEGATIVE_SECURITY_SET = new Set(NEGATIVE_SECURITY_STEP_IDS);
 
 export const MISSION_CHAPTERS = [
   {
     id: "act-1",
     phase: 1,
-    roman: "I",
-    shortLabel: "GENESIS & OMNIBUS",
-    title: "Genesis & Zero-Rent Omnibus",
-    why: "Classic Stellar accounts lock per-user XLM reserves; one 39.7 KB vault receives unlimited W... addresses with 1:1 verified solvency.",
+    shortLabel: "Setup & Deposits",
+    title: "Vault Deployment & W... Deposits",
+    why: "Classic Stellar accounts lock per-user XLM reserves. One 39,753-byte contract accepts deposits across unlimited W... sub-accounts while enforcing a 1:1 balance invariant.",
   },
   {
     id: "act-2",
     phase: 2,
-    roman: "II",
-    shortLabel: "Q-DAY LOCKDOWN",
-    title: "1-Tx Q-Day Lockdown & Defenses",
-    why: "Operate under Hybrid AND dual-key auth today, then permanently seal classical Ed25519 keys across the vault in one transaction.",
+    shortLabel: "PQ-Only Transition",
+    title: "Post-Quantum-Only Mode & Auth Guards",
+    why: "Start with Hybrid AND authorization (Ed25519 + ML-DSA-65), then permanently disable all classical Ed25519 signers inside __check_auth in one transaction.",
   },
   {
     id: "act-3",
     phase: 3,
-    roman: "III",
-    shortLabel: "PQ PAYOUTS & CAPS",
-    title: "Post-Quantum Payouts & Spend Caps",
-    why: "Execute pure ML-DSA-65 sovereign payouts and capped ML-DSA-44 daily operations at ~0.002 XLM steady-state fees.",
+    shortLabel: "Payouts & Spend Caps",
+    title: "ML-DSA Payouts & Spend Limits",
+    why: "Send sovereign ML-DSA-65 payouts (~0.002 XLM steady-state fee) and capped ML-DSA-44 daily operator payouts with independent per-asset limits.",
   },
   {
     id: "act-4",
     phase: 4,
-    roman: "IV",
-    shortLabel: "GOVERNANCE & CLAWBACK",
-    title: "Governance & Regulated Assets",
-    why: "Enforce 7-day upgrade delays and deterministic clawback accounting without under-collateralizing unaffected sub-accounts.",
+    shortLabel: "Upgrades & Clawback",
+    title: "Upgrade Timelock & Issuer Clawback",
+    why: "Require a 7-day delay before contract upgrades (SEP-0049) and reconcile regulated-asset issuer clawbacks without breaking balances for other sub-accounts.",
   },
   {
     id: "act-5",
     phase: 5,
-    roman: "V",
-    shortLabel: "COLD RECOVERY & CODEC",
-    title: "81x Cold Recovery & W... Caliper",
-    why: "Store a 32 B hash commitment instead of a 2,592 B ML-DSA-87 root key, rotating epochs in O(1) when recovery is invoked.",
+    shortLabel: "Recovery & StrKey",
+    title: "ML-DSA-87 Cold Recovery & W... Codec",
+    why: "Store a 32-byte SHA-256 hash on-chain instead of a 2,592-byte ML-DSA-87 public key, rotating signer epochs in O(1) on recovery, plus an offline W... encoder and decoder.",
   },
 ];
 
@@ -56,15 +62,16 @@ export const MISSION_STEPS = [
     number: 1,
     chapterId: "act-1",
     phase: 1,
-    railLabel: "Deploy Vault",
-    title: "Deploy Isolated Vault & Verify Bytecode",
-    why: "Instantiates a fresh Protocol 30 treasury from cached 39,753 B wasm32v1-none bytecode using RAM-only keys and Testnet Friendbot gas — no wallet extension required.",
-    ctaLabel: "Deploy Ephemeral Vault",
+    railLabel: "Deploy vault",
+    title: "Deploy Testnet Vault and Verify WASM Hash",
+    why: "Deploys a fresh contract instance from the pinned 39,753-byte wasm32v1-none build using temporary keys in browser RAM and Friendbot Testnet XLM. No wallet extension is required.",
+    verifyCue: "Confirm on-chain bytecode SHA-256 matches pinned 0e1d3689…42e5.",
+    ctaLabel: "Deploy Testnet Vault",
     spec: {
-      cap: "CAP-0087 / CAP-0088",
+      cap: "CAP-0058 Constructor / CAP-0087",
       method: "constructor(ed_sov, MlDsa65, pq_pk, cold_hash, None)",
-      auth: "Hybrid AND (Ed25519 + ML-DSA-65)",
-      expected: "TX Confirmed • SHA-256 matches 0e1d3689…42e5",
+      auth: "Deployer SourceAccount (installs Hybrid AND Ed25519 + ML-DSA-65)",
+      expected: "Transaction confirmed; on-chain WASM SHA-256 matches 0e1d3689…42e5",
     },
     kind: "positive",
     exhibitType: "genesis",
@@ -81,15 +88,16 @@ export const MISSION_STEPS = [
     number: 2,
     chapterId: "act-1",
     phase: 1,
-    railLabel: "W... Deposit & Reconcile",
-    title: "Deposit 50 XLM + 25 TUSD Into Zero-Rent W... #1042",
-    why: "Receives passive multi-asset transfers onto a deterministic 69-char W... address at 0 XLM per-user reserve, then attributes them via allowlisted CAP-0067 events to 1:1 solvency.",
-    ctaLabel: "Deposit & Reconcile #1042",
+    railLabel: "W... deposit & reconcile",
+    title: "Deposit 50 XLM and 25 TUSD to W... Sub-Account #1042",
+    why: "A W... address packs a vault contract ID and a 64-bit customer ID (mux_id) at 0 XLM per-user reserve. This step sends XLM and TUSD via token contract (SAC) transfers/mints and credits #1042 from allowlisted CAP-0067 events.",
+    verifyCue: "Confirm balance dial reads 1:1 with delta 0 (SAC holdings equal allocated totals).",
+    ctaLabel: "Deposit & Attribute #1042",
     spec: {
       cap: "CAP-0084 / CAP-0067 / CAP-0088",
-      method: "SAC.transfer -> W... + attribute_unallocated()",
+      method: "SAC.transfer / mint -> W... -> attribute_unallocated()",
       auth: "Hybrid AND (Ed25519 + ML-DSA-65)",
-      expected: "TX Confirmed • sac.balance - total_allocated = 0",
+      expected: "Transaction confirmed; sac.balance - total_allocated = 0",
     },
     kind: "positive",
     exhibitType: "keycard-solvency",
@@ -106,15 +114,16 @@ export const MISSION_STEPS = [
     number: 3,
     chapterId: "act-1",
     phase: 1,
-    railLabel: "Fake-SAC Spoof Filter",
-    title: "Deflect Forged Token Event (CAP-0067 Allowlist)",
-    why: "Verifies the deposit reconciler rejects forged transfer events emitted by untrusted token contracts before they can inflate any sub-account balance.",
-    ctaLabel: "Test Fake-SAC Spoof Filter",
+    railLabel: "Untrusted SAC filter",
+    title: "Reject Forged Token Event via CAP-0067 Allowlist",
+    why: "Passes a synthetic transfer event from an untrusted token contract (SAC) ID to the client reconciler and confirms it fails closed before any attribution transaction is built.",
+    verifyCue: "Expected rejection: accepted = false (UNTRUSTED_CONTRACT_ID).",
+    ctaLabel: "Test Untrusted SAC Filter",
     spec: {
       cap: "CAP-0067",
       method: "classifyCap67DepositEvent(forgedEvent)",
       auth: "Fail-Closed Client Allowlist",
-      expected: "Rejected • accepted: false (UNTRUSTED_CONTRACT_ID)",
+      expected: "Rejected locally: accepted = false (UNTRUSTED_CONTRACT_ID)",
     },
     kind: "defense",
     exhibitType: "spoof-filter",
@@ -131,15 +140,16 @@ export const MISSION_STEPS = [
     number: 4,
     chapterId: "act-1",
     phase: 1,
-    railLabel: "Ed25519 Baseline",
-    title: "Record Classical Ed25519 Operator Baseline",
-    why: "Executes a 2 XLM payout with a classical Ed25519 operator key before lockdown to capture the live CPU, envelope-byte, and fee ruler for post-quantum comparison.",
-    ctaLabel: "Run 2 XLM Ed25519 Baseline",
+    railLabel: "Ed25519 baseline",
+    title: "Measure Classical Ed25519 Operator Payout",
+    why: "Runs a 2 XLM payout signed by a classical Ed25519 operator before switching to PQ-only mode, recording baseline CPU instructions, transaction size, and XLM fee for comparison with Step 10.",
+    verifyCue: "Confirm transaction settles and records the classical CPU/byte/fee baseline.",
+    ctaLabel: "Run 2 XLM Ed25519 Payout",
     spec: {
-      cap: "CAP-0088",
+      cap: "Custom Account __check_auth · CAP-0088-safe Caps",
       method: "withdraw_from_sub(1042, XLM, recipient, 2 XLM)",
-      auth: "OperatorEd25519 (Pre-Lockdown Only)",
-      expected: "TX Confirmed • Pins live CPU / bytes / stroops ruler",
+      auth: "OperatorEd25519 (Pre-PQ-Only Mode)",
+      expected: "Transaction confirmed; records baseline CPU, bytes, and stroops",
     },
     kind: "positive",
     exhibitType: "baseline",
@@ -156,15 +166,16 @@ export const MISSION_STEPS = [
     number: 5,
     chapterId: "act-1",
     phase: 1,
-    railLabel: "Zero-SAC Transfer",
-    title: "Internal Sub-Account Transfer (#1042 to #2001)",
-    why: "Moves 5 XLM between sub-accounts purely inside vault accounting with zero external token-contract calls, zero dust reserves, and unchanged 1:1 solvency.",
+    railLabel: "Internal transfer",
+    title: "Transfer 5 XLM Internally (#1042 to #2001)",
+    why: "Reassigns 5 XLM between sub-accounts inside contract storage without calling the external token contract (SAC), leaving total vault balances unchanged.",
+    verifyCue: "Confirm #1042 drops 5 XLM, #2001 gains 5 XLM, and delta stays 0.",
     ctaLabel: "Transfer 5 XLM (#1042 → #2001)",
     spec: {
-      cap: "CAP-0084 Omnibus Ledger",
+      cap: "Omnibus Sub-Account Ledger (u64 mux_id)",
       method: "transfer_sub(1042, 2001, XLM, 5 XLM)",
       auth: "Hybrid AND (Ed25519 + ML-DSA-65)",
-      expected: "TX Confirmed • #1042 -5 XLM, #2001 +5 XLM, 0 SAC move",
+      expected: "Transaction confirmed; #1042 -5 XLM, #2001 +5 XLM, no SAC transfer",
     },
     kind: "positive",
     exhibitType: "internal-move",
@@ -181,15 +192,16 @@ export const MISSION_STEPS = [
     number: 6,
     chapterId: "act-2",
     phase: 2,
-    railLabel: "1-Tx Q-Day Lockdown",
-    title: "One Transaction Retires Classical Vault Keys",
-    why: "Flips the vault monotonically into post-quantum-only mode via Hybrid AND authorization, irreversibly sealing every classical Ed25519 sovereign and operator.",
-    ctaLabel: "Seal Vault (1-Tx Q-Day Lockdown)",
+    railLabel: "Enable PQ-only mode",
+    title: "Activate Post-Quantum-Only Mode (One-Way Switch)",
+    why: "Calls activate_pq_only_mode() under Hybrid AND authorization (Ed25519 + ML-DSA-65) to permanently disable classical Ed25519 signers inside __check_auth (outer Stellar L1 fee-payer envelopes remain classical Ed25519).",
+    verifyCue: "Confirm auth mode switches from Hybrid to PQ-only in one transaction.",
+    ctaLabel: "Enable Post-Quantum-Only Mode",
     spec: {
       cap: "CAP-0087",
       method: "activate_pq_only_mode()",
       auth: "Hybrid AND (Ed25519 + ML-DSA-65)",
-      expected: "TX Confirmed • pq_only_mode = true (monotonic)",
+      expected: "Transaction confirmed; pq_only_mode = true (irreversible)",
     },
     kind: "positive",
     exhibitType: "lockdown-seal",
@@ -206,15 +218,16 @@ export const MISSION_STEPS = [
     number: 7,
     chapterId: "act-2",
     phase: 2,
-    railLabel: "Attack: Classical Key",
-    title: "Classical Ed25519 Rejected After Lockdown",
-    why: "Fires the previously valid classical Ed25519 operator key against the sealed vault and unwraps the generic Soroban host trap into the exact inner contract rejection.",
-    ctaLabel: "Fire Classical Ed25519 Attack",
+    railLabel: "Test: Ed25519 rejected",
+    title: "Confirm Classical Ed25519 Signer Is Rejected",
+    why: "Submits a withdrawal signed with the previously valid Ed25519 operator key and decodes the generic Soroban host error from DiagnosticEvent XDR into the exact contract error code.",
+    verifyCue: "Expected rejection: Error(Contract, #8) PqOnlyModeActive (0 XLM fee spent).",
+    ctaLabel: "Test Ed25519 Rejection",
     spec: {
       cap: "CAP-0087 / DiagnosticEvent XDR",
       method: "withdraw_from_sub(1042, XLM, recipient, 1 XLM)",
-      auth: "OperatorEd25519 (Revoked by Lockdown)",
-      expected: "Blocked in Pass-2 Enforce • Error(Contract, #8) PqOnlyModeActive",
+      auth: "OperatorEd25519 (Disabled by PQ-Only Mode)",
+      expected: "Rejected in Pass-2 enforce: Error(Contract, #8) PqOnlyModeActive",
     },
     kind: "defense",
     exhibitType: "lockdown-diff",
@@ -231,15 +244,16 @@ export const MISSION_STEPS = [
     number: 8,
     chapterId: "act-2",
     phase: 2,
-    railLabel: "Attack: SAC Bypass",
-    title: "Direct External SAC.transfer Bypass Blocked",
-    why: "Attempts to invoke XLM_SAC.transfer(vault, ...) directly even with a valid sovereign signature, confirming sub-account accounting cannot be bypassed.",
-    ctaLabel: "Fire Direct SAC Bypass Attack",
+    railLabel: "Test: SAC bypass",
+    title: "Confirm Direct External SAC.transfer Is Blocked",
+    why: "Attempts to authorize XLM_SAC.transfer(vault, ...) directly with a valid ML-DSA-65 sovereign signature, confirming __check_auth rejects calls that bypass vault accounting.",
+    verifyCue: "Expected rejection: Error(Contract, #4) DirectExternalCallForbidden (0 XLM fee spent).",
+    ctaLabel: "Test Direct SAC Rejection",
     spec: {
       cap: "CAP-0087 __check_auth Guard",
       method: "XLM_SAC.transfer(vault, recipient, 1 XLM)",
       auth: "SovereignMlDsa(ML-DSA-65)",
-      expected: "Blocked in Pass-2 Enforce • Error(Contract, #4) DirectExternalCallForbidden",
+      expected: "Rejected in Pass-2 enforce: Error(Contract, #4) DirectExternalCallForbidden",
     },
     kind: "defense",
     exhibitType: "lockdown-diff",
@@ -256,15 +270,16 @@ export const MISSION_STEPS = [
     number: 9,
     chapterId: "act-3",
     phase: 3,
-    railLabel: "Sovereign ML-DSA-65",
-    title: "3,309 Bytes of Lattice Math. Pure ML-DSA-65 Payout.",
-    why: "Signs a 10 XLM payout strictly with NIST FIPS 204 ML-DSA-65 in browser RAM and settles via Draft SEP-43 submitOperations and two-pass enforcing simulation.",
-    ctaLabel: "Execute 10 XLM ML-DSA-65 Payout",
+    railLabel: "ML-DSA-65 payout",
+    title: "Sovereign ML-DSA-65 Payout (10 XLM)",
+    why: "Signs a 10 XLM withdrawal with a 3,309-byte NIST FIPS 204 ML-DSA-65 signature in browser RAM, runs enforcing auth simulation, and submits via Draft SEP-43 submitOperations.",
+    verifyCue: "Confirm settlement (~1.30% CPU, ~0.0022 XLM fee) and inspect the signature hex.",
+    ctaLabel: "Send 10 XLM (ML-DSA-65)",
     spec: {
       cap: "CAP-0087 / Draft SEP-43",
       method: "submitOperations([withdraw_from_sub(1042, XLM, 10)])",
-      auth: "Pure SovereignMlDsa (ML-DSA-65, 3,309 B sig)",
-      expected: "TX Confirmed • ~1.30% CPU • ~0.0022 XLM fee",
+      auth: "Pure SovereignMlDsa (ML-DSA-65, 3,309 B signature)",
+      expected: "Transaction confirmed; ~1.30% of CPU limit, ~0.0022 XLM fee",
     },
     kind: "positive",
     exhibitType: "witness-monolith",
@@ -281,15 +296,16 @@ export const MISSION_STEPS = [
     number: 10,
     chapterId: "act-3",
     phase: 3,
-    railLabel: "Operator ML-DSA-44",
-    title: "Bounded ML-DSA-44 Daily Payouts & Cost Delta",
-    why: "Disburses 5 XLM (≤ 6 cap) and 8 TUSD (≤ 10 cap) through a fast post-quantum operator key, computing live CPU, byte, and fee delta against your S04 Ed25519 baseline.",
-    ctaLabel: "Run 5 XLM + 8 TUSD PQ Payouts",
+    railLabel: "ML-DSA-44 operator",
+    title: "Capped ML-DSA-44 Operator Payouts & Cost Comparison",
+    why: "Sends 5 XLM (6 XLM limit) and 8 TUSD (10 TUSD limit) with an ML-DSA-44 operator key (2,420 B signature) and compares live CPU, transaction bytes, and XLM fee against the Step 04 Ed25519 baseline.",
+    verifyCue: "Compare live +CPU, +bytes, and +XLM fee delta in the chart below.",
+    ctaLabel: "Send 5 XLM + 8 TUSD (ML-DSA-44)",
     spec: {
-      cap: "CAP-0087 / CAP-0088",
+      cap: "CAP-0087 / CAP-0088-safe Caps",
       method: "withdraw_from_sub (XLM 5 + TUSD 8)",
-      auth: "OperatorMlDsa44 (2,420 B sig, per-asset caps)",
-      expected: "2 TXs Confirmed • Independent XLM & TUSD rolling caps",
+      auth: "OperatorMlDsa44 (2,420 B signature, per-asset limits)",
+      expected: "2 transactions confirmed; independent XLM and TUSD rolling limits updated",
     },
     kind: "positive",
     exhibitType: "cost-caliper",
@@ -306,15 +322,16 @@ export const MISSION_STEPS = [
     number: 11,
     chapterId: "act-3",
     phase: 3,
-    railLabel: "Attack: Over Cap",
-    title: "Operator Over Per-Tx Spend Cap Rejected",
-    why: "Signs a valid ML-DSA-44 request for 6.0000001 XLM (one stroop over the 6 XLM cap), confirming cryptographic validity never overrides treasury policy.",
-    ctaLabel: "Fire Over-Cap Attack (6.0000001 XLM)",
+    railLabel: "Test: spend limit",
+    title: "Reject Operator Payout Above Per-Tx Limit",
+    why: "Signs a valid ML-DSA-44 withdrawal for 6.0000001 XLM (one stroop above the 6 XLM per-transaction limit) to verify that valid signatures cannot bypass spend policy.",
+    verifyCue: "Expected rejection: Error(Contract, #13) PerTxCapExceeded (1 stroop over limit).",
+    ctaLabel: "Test Over-Limit Payout (6.0000001 XLM)",
     spec: {
-      cap: "CAP-0087 / CAP-0088",
+      cap: "CAP-0087 / CAP-0088-safe Caps",
       method: "withdraw_from_sub(1042, XLM, recipient, 6.0000001 XLM)",
       auth: "Authentic OperatorMlDsa44",
-      expected: "Blocked in Pass-2 Enforce • Error(Contract, #13) PerTxCapExceeded",
+      expected: "Rejected in Pass-2 enforce: Error(Contract, #13) PerTxCapExceeded",
     },
     kind: "defense",
     exhibitType: "cap-stop",
@@ -331,15 +348,16 @@ export const MISSION_STEPS = [
     number: 12,
     chapterId: "act-4",
     phase: 4,
-    railLabel: "7-Day Upgrade Timelock",
-    title: "7-Day Upgrade Timelock & Premature Execute Defense",
-    why: "Submits an on-chain upgrade proposal requiring a 604,800-second waiting window, then proves immediate execution is blocked inside the contract.",
-    ctaLabel: "Propose Upgrade & Test Early Execute",
+    railLabel: "Upgrade timelock",
+    title: "Propose Upgrade and Reject Early Execution (7-Day Delay)",
+    why: "Submits an upgrade proposal with a 604,800-second (7-day) waiting period, then calls execute_upgrade() immediately to confirm the contract rejects premature execution.",
+    verifyCue: "Confirm proposal settles and early execution is rejected (#37 UpgradeTimelocked).",
+    ctaLabel: "Propose Upgrade & Test Timelock",
     spec: {
-      cap: "Protocol 30 Governance",
+      cap: "SEP-0049 Timelocked Upgrade",
       method: "propose_upgrade(hash) + execute_upgrade()",
       auth: "SovereignMlDsa (ML-DSA-65)",
-      expected: "Proposal Confirmed • Immediate execute blocked (#37 UpgradeTimelocked)",
+      expected: "Proposal confirmed; immediate execute rejected (#37 UpgradeTimelocked)",
     },
     kind: "hybrid-defense",
     exhibitType: "timelock-dial",
@@ -356,15 +374,16 @@ export const MISSION_STEPS = [
     number: 13,
     chapterId: "act-4",
     phase: 4,
-    railLabel: "Issuer Clawback",
-    title: "Regulated Asset Clawback & Solvency Restoration",
-    why: "Executes a real 5 TUSD issuer clawback on Testnet, measures the exact -5 TUSD deficit on-chain, and reconciles the sub-account back to Δ = 0.",
-    ctaLabel: "Execute 5 TUSD Clawback & Reconcile",
+    railLabel: "Issuer clawback",
+    title: "Reconcile Regulated-Asset Issuer Clawback (5 TUSD)",
+    why: "Runs a 5 TUSD issuer clawback on Testnet, reads the resulting -5 TUSD accounting deficit on-chain, and calls reconcile_clawback() on the affected sub-account to restore a 0 deficit.",
+    verifyCue: "Confirm deficit moves from -5.0000000 TUSD back to 0.0000000 TUSD.",
+    ctaLabel: "Run 5 TUSD Clawback & Reconcile",
     spec: {
       cap: "AUTH_REVOCABLE | AUTH_CLAWBACK_ENABLED",
       method: "TUSD_SAC.clawback(vault, 5) + reconcile_clawback()",
       auth: "Issuer + SovereignMlDsa (ML-DSA-65)",
-      expected: "2 TXs Confirmed • Deficit -5 TUSD → Δ 0.0000000 exact",
+      expected: "2 transactions confirmed; deficit goes from -5 TUSD back to 0",
     },
     kind: "positive",
     exhibitType: "clawback-dial",
@@ -381,15 +400,16 @@ export const MISSION_STEPS = [
     number: 14,
     chapterId: "act-5",
     phase: 5,
-    railLabel: "81x Cold Recovery",
-    title: "32 Bytes On-Chain. Total Recovery on Demand.",
-    why: "Reveals the 2,592 B ML-DSA-87 root key against its 32 B SHA-256 hash to bump SignerEpoch 0 → 1 (wiping hot keys, operators & pending upgrades), then proves the old Epoch-0 key is dead.",
-    ctaLabel: "Execute 81x Recovery & Verify Old Key Denied",
+    railLabel: "ML-DSA-87 recovery",
+    title: "Cold Recovery with Hash-Committed ML-DSA-87 Key",
+    why: "Reveals the 2,592-byte ML-DSA-87 recovery public key against its 32-byte on-chain SHA-256 hash (81× smaller at rest), increments SignerEpoch from 0 to 1 (invalidating prior hot keys, operators, and pending upgrades), and verifies Epoch-0 keys are rejected.",
+    verifyCue: "Confirm recovery increments Epoch 0 → 1 and the Epoch-0 key is rejected (#6 InvalidSigner).",
+    ctaLabel: "Run Cold Recovery & Test Old Key",
     spec: {
       cap: "CAP-0087 Cold Recovery",
       method: "execute_cold_recovery(MlDsa87) + old-epoch test",
-      auth: "ColdRecovery ML-DSA-87 (4,627 B sig)",
-      expected: "TX Confirmed (Epoch 0 → 1) • Old Epoch-0 blocked (#6 InvalidSigner)",
+      auth: "ColdRecovery ML-DSA-87 (4,627 B signature)",
+      expected: "Transaction confirmed (Epoch 0 → 1); Epoch-0 signer rejected (#6 InvalidSigner)",
     },
     kind: "positive",
     exhibitType: "scale-81x",
@@ -406,15 +426,16 @@ export const MISSION_STEPS = [
     number: 15,
     chapterId: "act-5",
     phase: 5,
-    railLabel: "W... StrKey Caliper",
-    title: "Offline CAP-0084 W... StrKey Caliper",
-    why: "Encodes and decodes any 69-character W... StrKey completely client-side into its 0xB0 version byte, 32 B contract hash, big-endian u64 mux_id, and CRC16 checksum.",
-    ctaLabel: "Verify Round-Trip Codec",
+    railLabel: "W... StrKey codec",
+    title: "Offline CAP-0084 W... Address Encoder & Decoder",
+    why: "Encodes and decodes any 69-character W... address locally in the browser, inspecting its 0xB0 version byte, 32-byte contract hash, big-endian u64 mux_id, and CRC16 checksum.",
+    verifyCue: "Confirm C... + mux_id encodes to W... and decodes back identically.",
+    ctaLabel: "Verify Encode/Decode Round-Trip",
     spec: {
       cap: "CAP-0084 StrKey",
       method: "encodeMuxedContractAddress / decodeMuxedContractAddress",
-      auth: "100% Client-Side Offline Verification",
-      expected: "Round-trip C... + u64 → W... → C... + u64 exact match",
+      auth: "Client-Side Offline Verification",
+      expected: "C... + u64 encodes to W... and decodes back to identical values",
     },
     kind: "offline",
     exhibitType: "w-codec",
@@ -443,26 +464,34 @@ export function getCompletedCount(stepResults) {
   return count;
 }
 
+export function getFailedCount(stepResults) {
+  let count = 0;
+  for (const step of MISSION_STEPS) {
+    if (stepResults?.[step.id]?.status === "failed") count += 1;
+  }
+  return count;
+}
+
 export function getStepLockReason(step, stepResults, session) {
-  if (!step) return "Unknown exhibit.";
+  if (!step) return "Unknown step.";
   if (step.kind === "offline") return null;
 
   for (const preId of step.prereqs) {
     if (!isStepCompleted(stepResults, preId)) {
       const pre = MISSION_STEP_MAP.get(preId);
-      return `Complete Exhibit ${String(pre?.number ?? preId).padStart(2, "0")} (${pre?.railLabel ?? preId}) first.`;
+      return `Complete Step ${String(pre?.number ?? preId).padStart(2, "0")} (${pre?.railLabel ?? preId}) first.`;
     }
   }
 
   // Irreversible phase-boundary protection.
   if (step.mustPrecede?.includes("S06") && session?.state?.pqOnlyMode) {
     if (!isStepCompleted(stepResults, step.id)) {
-      return "Vault is already sealed in PQ-Only mode; classical baseline runs prior to Exhibit 06.";
+      return "Vault is already in PQ-only mode; the Ed25519 baseline must run before Step 06.";
     }
   }
   if (step.mustPrecede?.includes("S14") && Number(session?.state?.signerEpoch ?? 0) >= 1) {
     if (!isStepCompleted(stepResults, step.id)) {
-      return "Epoch 0 operators and pending upgrades were wiped by Exhibit 14 Cold Recovery.";
+      return "Epoch-0 operators and pending upgrades were cleared by Step 14 cold recovery.";
     }
   }
 
@@ -527,6 +556,11 @@ const FORBIDDEN_SECRET_KEYS = new Set([
   "privateKey",
 ]);
 
+function sanitizePublicText(val) {
+  if (typeof val !== "string") return null;
+  return val.replace(/\bS[A-Z2-7]{55}\b/g, "[REDACTED_SEED]");
+}
+
 function pickPublicWitness(sigCapture) {
   if (!sigCapture || typeof sigCapture !== "object") return null;
   return {
@@ -537,6 +571,24 @@ function pickPublicWitness(sigCapture) {
     signMs: Number.isFinite(sigCapture.signMs) ? sigCapture.signMs : null,
     payloadSha256Hex: typeof sigCapture.payloadHex === "string" ? sigCapture.payloadHex : null,
   };
+}
+
+function pickSecondaryMetrics(metrics) {
+  if (!metrics || typeof metrics !== "object") return null;
+  const cpuInstructions = Number.isFinite(metrics.cpuInstructions) ? metrics.cpuInstructions : null;
+  const txBytes = Number.isFinite(metrics.txBytes) ? metrics.txBytes : null;
+  const feeChargedStroops = Number.isFinite(metrics.feeChargedStroops) ? metrics.feeChargedStroops : null;
+  if (cpuInstructions == null && txBytes == null && feeChargedStroops == null) return null;
+  return { cpuInstructions, txBytes, feeChargedStroops };
+}
+
+function classifyOutcomeCategory(step, status) {
+  if (status === "verified-blocked") return "expected_security_block";
+  if (status === "failed") return "runtime_error";
+  if (status === "passed") {
+    return step.kind === "offline" ? "offline_verified" : "onchain_confirmed";
+  }
+  return "not_run";
 }
 
 function explorerTxUrlSafe(hash, network) {
@@ -559,23 +611,45 @@ export function buildVerificationReport({
   const s10 = stepResults?.S10 ?? null;
   const pqDelta = computeBaselineDelta(s04, s10);
   const completedCount = getCompletedCount(stepResults);
+  const failedCount = getFailedCount(stepResults);
+  const negativeSecurityTestsVerified = NEGATIVE_SECURITY_STEP_IDS.filter((id) =>
+    isStepCompleted(stepResults, id),
+  ).length;
   const st = session?.state ?? null;
 
   const steps = MISSION_STEPS.map((step) => {
     const r = stepResults?.[step.id] ?? null;
+    const status = r?.status ?? (getStepLockReason(step, stepResults, session) ? "locked" : "ready");
     const txHash = typeof r?.txHash === "string" ? r.txHash : null;
     const secondaryTxHash = typeof r?.secondaryTxHash === "string" ? r.secondaryTxHash : null;
+    const verified = status === "passed" || status === "verified-blocked";
+    const isNegativeSecurityTest = NEGATIVE_SECURITY_SET.has(step.id);
     return {
       id: step.id,
       number: step.number,
       phase: step.phase,
       title: step.title,
       kind: step.kind,
-      status: r?.status ?? (getStepLockReason(step, stepResults, session) ? "locked" : "ready"),
+      status,
+      verified,
+      isNegativeSecurityTest,
+      outcomeCategory: classifyOutcomeCategory(step, status),
+      humanSummary: sanitizePublicText(r?.summary),
+      failureMessage: status === "failed" ? sanitizePublicText(r?.failureMessage ?? r?.summary) : null,
+      protocolProof: {
+        cap: step.spec.cap,
+        method: step.spec.method,
+        auth: step.spec.auth,
+        simulationPass: Number.isFinite(r?.diffData?.simulationPass) ? r.diffData.simulationPass : null,
+        diagnosticEventsCount: Number.isFinite(r?.diffData?.diagnosticEventsCount)
+          ? r.diffData.diagnosticEventsCount
+          : null,
+      },
       txHash,
       explorerUrl: explorerTxUrlSafe(txHash, network),
       secondaryTxHash,
       secondaryExplorerUrl: explorerTxUrlSafe(secondaryTxHash, network),
+      secondaryMetrics: pickSecondaryMetrics(r?.secondaryMetrics),
       ledger: Number.isFinite(r?.ledger) ? r.ledger : null,
       closeTimeMs: r?.closeTimeMs != null ? String(r.closeTimeMs) : null,
       cpuInstructions: Number.isFinite(r?.cpuInstructions) ? r.cpuInstructions : null,
@@ -618,6 +692,9 @@ export function buildVerificationReport({
     summary: {
       totalSteps: MISSION_STEPS.length,
       completedSteps: completedCount,
+      failedSteps: failedCount,
+      negativeSecurityTestsTotal: NEGATIVE_SECURITY_STEP_IDS.length,
+      negativeSecurityTestsVerified,
       allVerified: completedCount === MISSION_STEPS.length,
       livePqOperatorDelta: pqDelta,
     },

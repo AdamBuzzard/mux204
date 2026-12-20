@@ -54,7 +54,7 @@ export const PINNED_MAINNET_CANARY = {
     },
     {
       proof: "1b",
-      action: "Zero-SAC internal transfer_sub split (#1042 -> #2001, XLM + USDC)",
+      action: "Internal transfer_sub split (#1042 -> #2001, XLM + USDC; no SAC call)",
       outcome: "Confirmed",
       outcomeTone: "emerald",
       cpu: "—",
@@ -106,7 +106,7 @@ export const PINNED_MAINNET_CANARY = {
     },
     {
       proof: "4",
-      action: "1-Tx Q-Day Lockdown (activate_pq_only_mode)",
+      action: "One-way PQ-only mode (activate_pq_only_mode)",
       outcome: "Confirmed",
       outcomeTone: "amber",
       cpu: "—",
@@ -116,7 +116,7 @@ export const PINNED_MAINNET_CANARY = {
     },
     {
       proof: "5a",
-      action: "Post-lockdown pure SovereignMlDsa (ML-DSA-65) XLM sweep via submitOperations",
+      action: "PQ-only pure SovereignMlDsa (ML-DSA-65) XLM sweep via submitOperations",
       outcome: "Confirmed",
       outcomeTone: "emerald",
       cpu: "5,103,024 (1.28%)",
@@ -127,7 +127,7 @@ export const PINNED_MAINNET_CANARY = {
     },
     {
       proof: "5b",
-      action: "Post-lockdown pure SovereignMlDsa (ML-DSA-65) USDC sweep (FINAL TVL = 0)",
+      action: "PQ-only pure SovereignMlDsa (ML-DSA-65) USDC sweep (FINAL TVL = 0)",
       outcome: "Confirmed",
       outcomeTone: "emerald",
       cpu: "5,133,957 (1.28%)",
@@ -197,7 +197,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "4b",
-    action: "1-Tx Q-Day Lockdown (activate_pq_only_mode) via Hybrid AND",
+    action: "One-way PQ-only mode (activate_pq_only_mode) via Hybrid AND",
     outcome: "Confirmed",
     outcomeTone: "amber",
     cpu: "5,719,331 (1.43%)",
@@ -207,7 +207,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "5",
-    action: "Post-lockdown classical OperatorEd25519 withdraw_from_sub",
+    action: "PQ-only classical OperatorEd25519 withdraw_from_sub",
     outcome: "Blocked (enforce)",
     outcomeTone: "crimson",
     cpu: "—",
@@ -217,7 +217,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "6a",
-    action: "Post-lockdown OperatorMlDsa44 XLM payout (first OperatorSpend write)",
+    action: "PQ-only OperatorMlDsa44 XLM payout (first OperatorSpend write)",
     outcome: "Confirmed",
     outcomeTone: "emerald",
     cpu: "4,468,208 (1.12%)",
@@ -228,7 +228,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "6b",
-    action: "Post-lockdown OperatorMlDsa44 TUSD payout (independent asset cap)",
+    action: "PQ-only OperatorMlDsa44 TUSD payout (independent asset cap)",
     outcome: "Confirmed",
     outcomeTone: "emerald",
     cpu: "4,499,283 (1.12%)",
@@ -238,7 +238,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "6c",
-    action: "Post-lockdown OperatorMlDsa44 payout above per_tx_cap",
+    action: "PQ-only OperatorMlDsa44 payout above per_tx_cap",
     outcome: "Blocked (enforce)",
     outcomeTone: "crimson",
     cpu: "—",
@@ -248,7 +248,7 @@ export const VERIFIED_SPIKE_ROWS = [
   },
   {
     proof: "6d",
-    action: "Post-lockdown pure SovereignMlDsa (ML-DSA-65) withdraw_from_sub",
+    action: "PQ-only pure SovereignMlDsa (ML-DSA-65) withdraw_from_sub",
     outcome: "Confirmed",
     outcomeTone: "emerald",
     cpu: "5,185,669 (1.30%)",

@@ -13,18 +13,18 @@ function renderWalletBannerHtml(w) {
   if (w.isFramed) {
     banners.push(`
       <div class="callout callout-crimson" role="alert">
-        <strong>FRAMED ORIGIN DETECTED — LIVE SIGNING DISABLED:</strong>
-        Open this terminal directly in its own top-level browser tab to sign transactions safely.
+        <strong>Signing disabled inside an iframe:</strong>
+        Open this web app directly in a top-level browser tab to sign transactions.
       </div>
     `);
   }
   if (w.network === "mainnet") {
     banners.push(`
       <div class="callout callout-crimson" role="alert">
-        <strong>MAINNET MODE — UNAUDITED PROTOTYPE:</strong>
-        Use only small working amounts you can afford to risk. Your keys are derived solely in
-        browser RAM from your wallet signature + Passkey PRF (or optional PQ Passphrase) — never
-        stored in files or <code>localStorage</code>.
+        <strong>Mainnet mode (unaudited prototype):</strong>
+        Use only small amounts you can afford to lose. ML-DSA keys are derived in browser memory
+        from your wallet signature and Passkey PRF (or optional passphrase) and are never saved to
+        disk or <code>localStorage</code>.
       </div>
     `);
   }
@@ -98,7 +98,7 @@ function renderNetworkSlotBarHtml(w, { disabled = false } = {}) {
         </select>
       </div>
       <div class="field-group">
-        <label class="field-label" for="wallet-slot-select">Deterministic Vault Slot</label>
+        <label class="field-label" for="wallet-slot-select">Vault Slot (0–9, independent vaults per wallet)</label>
         <select id="wallet-slot-select" class="select-input" ${disabled ? "disabled" : ""}>${slotOptions}</select>
       </div>
       ${
@@ -143,9 +143,9 @@ function renderTitaniumVaultCardHtml(w) {
       : "0";
   const postureLabel = s
     ? s.pqOnlyMode
-      ? `PQ-ONLY SEALED · E${s.signerEpoch}`
-      : `HYBRID · E${s.signerEpoch}`
-    : "AWAITING DEPLOY";
+      ? `PQ-only (Epoch ${s.signerEpoch})`
+      : `Hybrid (Epoch ${s.signerEpoch})`
+    : "Not deployed";
   const wasmBadge = !vaultExists
     ? `<span class="badge badge-neutral">${PINNED_WASM_BYTES.toLocaleString("en-US")} B Cached WASM</span>`
     : s.matchesPinnedWasm
@@ -181,7 +181,7 @@ function renderTitaniumVaultCardHtml(w) {
     <figure class="artifact-keycard titanium-vault-card" aria-label="Personal mux204 Vault Card">
       <div class="keycard-top">
         <div class="vault-id-line">
-          <span class="placard-label">DETERMINISTIC VAULT · SLOT #${escapeHtml(w.vaultSlot)} · ${escapeHtml(w.network.toUpperCase())}</span>
+          <span class="placard-label">Vault Slot #${escapeHtml(w.vaultSlot)} (${w.network === "mainnet" ? "Mainnet" : "Testnet"})</span>
           <div class="monitor-w-cell">
             ${
               w.predictedVaultId
@@ -197,12 +197,12 @@ function renderTitaniumVaultCardHtml(w) {
       ${
         vaultExists
           ? `<div class="vault-balance-display num">${escapeHtml(primaryBalText)}</div>`
-          : `<div class="vault-balance-display vault-balance-blueprint">Ready to instantiate from cached bytecode</div>`
+          : `<div class="vault-balance-display vault-balance-blueprint">Not deployed yet (${PINNED_WASM_BYTES.toLocaleString("en-US")} B pinned WASM)</div>`
       }
 
       <dl class="keycard-caliper-grid">
         <div class="caliper-cell">
-          <dt>Posture</dt>
+          <dt>Auth Mode</dt>
           <dd class="num">${escapeHtml(postureLabel)}</dd>
         </div>
         <div class="caliper-cell">
@@ -231,11 +231,11 @@ function renderPasskeyUnlockCardHtml(w, { unlockBlocked, prfBlocked, vaultExists
     : `Step 3: Deploy Vault on ${netLabel}`;
   const isAutoLocked = Boolean(w.autoLockedReason);
   const heading = isAutoLocked
-    ? "RAM Keys Auto-Locked After 5 Minutes of Inactivity"
+    ? "Keys locked after 5 minutes of inactivity"
     : "Unlock Post-Quantum Keys in RAM";
   const reassurance = isAutoLocked
-    ? `Your ${w.adapterName} wallet is still connected and Vault ${shortStr(w.predictedVaultId || "", 8, 6)} is ready. Tap your Passkey once to resume ${resumeTarget}.`
-    : "Use your device's Passkey (WebAuthn PRF) to derive NIST FIPS 204 ML-DSA keys strictly in browser memory — zero passwords to memorize, zero files written to disk.";
+    ? `Your ${w.adapterName} wallet is still connected and Vault ${shortStr(w.predictedVaultId || "", 8, 6)} is ready. Use your Passkey to resume ${resumeTarget}.`
+    : "Your Stellar wallet handles vault identity and network fees. Your WebAuthn Passkey derives NIST FIPS 204 ML-DSA keys in browser RAM (auto-locks after 5 minutes; nothing written to disk).";
 
   const primaryBtnLabel =
     w.busy === "wallet-unlock-prf"
@@ -274,7 +274,7 @@ function renderPasskeyUnlockCardHtml(w, { unlockBlocked, prfBlocked, vaultExists
       </div>
 
       <details id="wallet-advanced-options" class="sig-details vault-advanced-drawer" ${showAdvancedOpen ? "open" : ""}>
-        <summary>Advanced Key &amp; Recovery Options (External Cold Hash / Passphrase / Passkey)</summary>
+        <summary>Recovery &amp; Key Options</summary>
         <div class="vault-advanced-body">
           <p class="diff-caption">
             Passkeys bind to <code>rpId = ${escapeHtml(w.rpHost || "this origin")}</code>. For higher-value Mainnet vaults, attach an offline <code>ML-DSA-87</code> Cold Recovery Hash so funds never depend on any browser origin.
@@ -316,7 +316,7 @@ function renderPasskeyUnlockCardHtml(w, { unlockBlocked, prfBlocked, vaultExists
           </div>
 
           <details class="sig-details" id="wallet-passphrase-fallback" ${w.passphraseFallbackOpen ? "open" : ""}>
-            <summary>No Passkey PRF / Cross-Domain Portable Fallback (PQ Passphrase)</summary>
+            <summary>Passphrase Fallback (No Passkey PRF)</summary>
             <div class="vault-advanced-body">
               <p class="diff-caption">
                 In Passphrase mode, your <strong>PQ Passphrase</strong> (<code>&gt;= 12</code> chars) is your sole quantum-resistant factor. It is never stored or transmitted.
@@ -396,8 +396,8 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
   return `
     <div class="wallet-ops-grid">
       <div class="wallet-subcard">
-        <span class="placard-label">INBOUND · CAP-0084 W...</span>
-        <h3>Receive &amp; 1-Click Deposit</h3>
+        <span class="placard-label">Deposits (CAP-0084 W...)</span>
+        <h3>Receive &amp; Deposit</h3>
         <div class="qr-row">
           <div class="qr-frame">${qrSvg}</div>
           <div class="qr-meta">
@@ -405,7 +405,7 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
               <label class="field-label" for="wallet-receive-mux">Sub-Account mux_id</label>
               <input id="wallet-receive-mux" class="text-input" type="text" inputmode="numeric" value="${escapeHtml(muxVal)}" />
             </div>
-            <p class="diff-caption">Requires Soroban SAC <code>transfer</code> — do not paste raw <code>W...</code> into legacy classic-payment forms.</p>
+            <p class="diff-caption">Use Deposit from Wallet below or a Protocol 30 Soroban token contract (SAC) transfer; do not paste raw <code>W...</code> into legacy classic-payment forms.</p>
           </div>
         </div>
         <div class="keycard-strkey-well">
@@ -437,7 +437,7 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
       <div class="wallet-subcard">
         <div class="diff-lens-header">
           <div>
-            <span class="placard-label">RECONCILE · CAP-0067</span>
+            <span class="placard-label">Reconciliation (CAP-0067)</span>
             <h3>Attribute Pending Deposits</h3>
           </div>
           <button id="btn-wallet-scan-deposits" type="button" class="btn btn-secondary btn-compact" ${w.busy ? "disabled" : ""}>
@@ -468,8 +468,8 @@ function renderMoveSubPanelHtml(w, txBlocked, check) {
     <div class="wallet-subcard">
       <div class="diff-lens-header">
         <div>
-          <span class="placard-label">OUTBOUND &amp; INTERNAL LEDGER</span>
-          <h3>${mode === "withdraw" ? "Withdraw From Sub-Account" : "Zero-SAC Internal Transfer"}</h3>
+          <span class="placard-label">Transfers</span>
+          <h3>${mode === "withdraw" ? "Withdraw From Sub-Account" : "Internal Sub-Account Transfer"}</h3>
         </div>
         <div class="rail-view-switch" role="group" aria-label="Move type">
           <button type="button" class="rail-view-btn" data-set-move-mode="withdraw" aria-pressed="${String(mode === "withdraw")}">External Payout</button>
@@ -540,7 +540,7 @@ function renderMoveSubPanelHtml(w, txBlocked, check) {
               </div>
               <div>
                 <button type="submit" class="btn btn-primary btn-flagship" ${txBlocked ? "disabled" : ""}>
-                  ${w.busy === "wallet-transfer" ? "Transferring…" : "Execute transfer_sub"}
+                  ${w.busy === "wallet-transfer" ? "Transferring…" : "Move Between Sub-Accounts"}
                 </button>
               </div>
             </form>
@@ -555,8 +555,8 @@ function renderOperatorSubPanelHtml(w, txBlocked, check) {
     <div class="wallet-subcard">
       <div class="diff-lens-header">
         <div>
-          <span class="placard-label">BOUNDED DAILY OPERATOR · ML-DSA-44</span>
-          <h3>Register Operator &amp; Spend Caps</h3>
+          <span class="placard-label">Daily Operator (ML-DSA-44)</span>
+          <h3>Configure Operator &amp; Spend Limits</h3>
         </div>
         <span class="badge ${check?.hasOperatorPq44 ? "badge-emerald" : "badge-neutral"}">
           ${check?.hasOperatorPq44 ? "✓ Operator Registered" : "Not Registered"}
@@ -600,8 +600,8 @@ function renderDangerSubPanelHtml(w, txBlocked, s) {
     <div class="wallet-subcard danger-zone">
       <div class="diff-lens-header">
         <div>
-          <span class="placard-label">IRREVERSIBLE SECURITY GUARDS</span>
-          <h3>Q-Day Lockdown &amp; ML-DSA-87 Cold Recovery</h3>
+          <span class="placard-label">Irreversible Vault Actions</span>
+          <h3>Post-Quantum-Only Mode &amp; Cold Recovery</h3>
         </div>
         <span class="badge badge-crimson">Typed Confirmation Required</span>
       </div>
@@ -612,7 +612,7 @@ function renderDangerSubPanelHtml(w, txBlocked, s) {
             <input id="wallet-lockdown-confirm" class="text-input" type="text" autocomplete="off" placeholder="${escapeHtml(expectedLockPhrase)}" value="${escapeHtml(w.lockdownConfirm)}" />
           </div>
           <button type="submit" class="btn btn-danger" ${txBlocked || w.snapshot?.pqOnlyMode || w.lockdownConfirm.trim() !== expectedLockPhrase ? "disabled" : ""}>
-            ${w.snapshot?.pqOnlyMode ? "Already PQ-Only Locked" : "Activate 1-Tx Q-Day Lockdown"}
+            ${w.snapshot?.pqOnlyMode ? "Already PQ-Only" : "Disable Classical Ed25519 Signers"}
           </button>
         </form>
 
@@ -656,10 +656,10 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
     return `
       ${suiteDigest}
       <div class="vault-unlock-card">
-        <span class="placard-label">STEP 3 · ONE-TX DEPLOY FROM CACHED WASM</span>
-        <h2 class="vault-unlock-title">Deploy Your Personal mux204 Vault</h2>
+        <span class="placard-label">Step 3: Deploy Vault</span>
+        <h2 class="vault-unlock-title">Deploy Personal Vault</h2>
         <p class="vault-unlock-copy">
-          Instantiates the cached <code>${PINNED_WASM_BYTES.toLocaleString("en-US")} B</code> bytecode (<code>${escapeHtml(shortStr(PINNED_WASM_SHA256, 10, 8))}</code>) with Hybrid AND authorization (<code>Ed25519 + ML-DSA-65</code>) and your <code>ML-DSA-87</code> cold recovery hash for <code>&lt; 0.5 XLM</code>.
+          Deploys the pinned <code>${PINNED_WASM_BYTES.toLocaleString("en-US")} B</code> bytecode (<code>${escapeHtml(shortStr(PINNED_WASM_SHA256, 10, 8))}</code>) with Hybrid AND authorization (<code>Ed25519 + ML-DSA-65</code>) and your <code>ML-DSA-87</code> cold recovery hash for <code>&lt; 0.5 XLM</code>.
         </p>
         ${
           w.network === "mainnet" && !s.externalColdHash
@@ -713,8 +713,10 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
             <button
               type="button"
               role="tab"
+              id="wallet-subtab-${t.id}"
               class="wallet-subtab"
               data-wallet-subtab="${t.id}"
+              aria-controls="wallet-subpanel-${t.id}"
               aria-selected="${String(subTab === t.id)}"
               tabindex="${subTab === t.id ? "0" : "-1"}"
             >
@@ -724,7 +726,9 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
         )
         .join("")}
     </div>
-    ${activeBody}
+    <div id="wallet-subpanel-${subTab}" role="tabpanel" aria-labelledby="wallet-subtab-${subTab}">
+      ${activeBody}
+    </div>
   `;
 }
 
@@ -741,21 +745,24 @@ export function renderWalletVaultHtml(w) {
         ${renderWalletBannerHtml(w)}
         ${renderWalletStepperHtml(w, false)}
         <div class="wallet-intro">
-          <span class="placard-label">SELF-DIRECTED HARDWARE-STYLE VAULT · NO KEYFILES</span>
+          <span class="placard-label">In-Memory Key Derivation</span>
           <h1 class="exhibit-title">Personal Vault</h1>
           <p class="editorial-lead">
-            Pair Varial (Freighter) or LOBSTR Signer with a 1-tap WebAuthn Passkey to deploy and manage your deterministic <code>mux204</code> vault strictly in browser RAM.
+            Connect Varial (Freighter) or LOBSTR, then unlock with a WebAuthn Passkey to deploy and manage a deterministic <code>mux204</code> vault. ML-DSA signing keys stay in browser RAM and are never written to disk.
           </p>
         </div>
+        <p class="wallet-role-banner">
+          <strong>Two-factor split:</strong> Your <strong>Stellar wallet</strong> sets your vault address and pays network fees; your <strong>Device Passkey</strong> derives post-quantum <code>ML-DSA</code> signing keys in RAM (auto-locks after 5 minutes).
+        </p>
         ${renderNetworkSlotBarHtml(w, { disabled: Boolean(w.busy) })}
         <div class="wallet-provider-grid">
-          <button id="btn-connect-varial" type="button" class="provider-tile" ${w.busy || w.isFramed ? "disabled" : ""}>
+          <button id="btn-connect-varial" type="button" class="provider-tile" data-testid="btn-connect-varial" ${w.busy || w.isFramed ? "disabled" : ""}>
             <span class="provider-title">Varial / Freighter</span>
-            <span class="diff-caption">SEP-53 challenge • L1 fee payment</span>
+            <span class="diff-caption">Connects your Stellar address &amp; pays network fees</span>
           </button>
-          <button id="btn-connect-lobstr" type="button" class="provider-tile" ${w.busy || w.isFramed ? "disabled" : ""}>
+          <button id="btn-connect-lobstr" type="button" class="provider-tile" data-testid="btn-connect-lobstr" ${w.busy || w.isFramed ? "disabled" : ""}>
             <span class="provider-title">LOBSTR Signer</span>
-            <span class="diff-caption">Unbroadcastable manageData challenge</span>
+            <span class="diff-caption">Mobile / QR signer; proves ownership &amp; pays network fees</span>
           </button>
         </div>
       </div>
@@ -764,6 +771,9 @@ export function renderWalletVaultHtml(w) {
 
   return `
     <div class="wallet-plinth">
+      <div class="wallet-intro-compact">
+        <h1 class="exhibit-title">Personal Vault</h1>
+      </div>
       ${renderWalletBannerHtml(w)}
       ${renderWalletStepperHtml(w, vaultExists)}
       ${renderNetworkSlotBarHtml(w, { disabled: Boolean(w.busy) })}

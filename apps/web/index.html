@@ -6,12 +6,14 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <script src="./theme-init.js"></script>
-    <title>mux204 — Protocol 30 Post-Quantum Treasury</title>
+    <title>mux204: Protocol 30 Post-Quantum Treasury</title>
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111113'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='6.5' fill='none' stroke='%233ed69f' stroke-width='1.5'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='ui-monospace,monospace' font-size='11' font-weight='700' fill='%23f5f5f7'%3E204%3C/text%3E%3C/svg%3E"
     />
+    <link rel="alternate" type="text/plain" href="./llms.txt" title="mux204 Automation & LLM Guide" />
+    <link rel="describedby" type="application/json" href="./agent-guide.json" title="mux204 Structured Verification Guide" />
     <meta
       name="description"
       content="Stellar Protocol 30 post-quantum omnibus treasury demonstrating CAP-0084 W... sub-accounts, CAP-0067 reconciliation, and NIST FIPS 204 ML-DSA authorization inside __check_auth."
@@ -49,11 +51,12 @@
             class="mode-tab"
             data-testid="mode-demo"
             data-mode="demo"
+            aria-controls="panel-demo"
             aria-selected="true"
             tabindex="0"
             focusgroupstart
           >
-            Showroom
+            Live Demo
           </button>
           <button
             type="button"
@@ -62,6 +65,7 @@
             class="mode-tab"
             data-testid="mode-wallet"
             data-mode="wallet"
+            aria-controls="panel-wallet"
             aria-selected="false"
             tabindex="-1"
           >
@@ -74,6 +78,7 @@
             class="mode-tab"
             data-testid="mode-proofs"
             data-mode="proofs"
+            aria-controls="panel-proofs"
             aria-selected="false"
             tabindex="-1"
           >
@@ -82,7 +87,7 @@
         </div>
 
         <nav class="header-utils" aria-label="Primary utilities">
-          <span class="ledger-pill-desktop" id="live-ledger-clock" aria-live="polite">
+          <span class="ledger-pill-desktop" id="live-ledger-clock">
             <span class="ledger-dot" aria-hidden="true"></span>
             <span class="num">Syncing…</span>
           </span>
@@ -119,17 +124,61 @@
       id="main-content"
       class="shell-container main-shell"
       data-mux204-mode="demo"
+      data-mux204-view="focus"
+      data-mux204-active-step="welcome"
+      data-mux204-busy="idle"
       data-suite-status="idle"
       data-suite-passed="0"
+      data-suite-failed="0"
       data-suite-total="15"
+      data-mux204-all-verified="false"
     >
+      <p id="mux204-sr-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
+
       <div
         id="panel-demo"
         role="tabpanel"
         aria-labelledby="mode-tab-demo"
         class="mode-panel"
       >
-        <div id="showroom-content"></div>
+        <div id="showroom-content">
+          <section class="showroom-plinth arrival-plinth" aria-labelledby="static-arrival-heading">
+            <span class="placard-label">Stellar Protocol 30</span>
+            <h1 id="static-arrival-heading" class="display-title">
+              Post-quantum omnibus treasury on Stellar Protocol 30
+            </h1>
+            <p class="editorial-lead">
+              Classic Stellar accounts lock XLM reserves for every user. <code>mux204</code> is a
+              39,753-byte Soroban contract (<code>wasm32v1-none</code>) that receives deposits across
+              unlimited zero-rent <code>W...</code> sub-accounts and authorizes payouts with native
+              NIST FIPS 204 <code>ML-DSA</code> inside <code>__check_auth</code>.
+            </p>
+            <dl class="arrival-specs" aria-label="Verified Protocol 30 metrics">
+              <div>
+                <dt class="placard-label">ML-DSA-65 host verify</dt>
+                <dd class="spec-figure num">2.54M CPU</dd>
+                <span class="specimen-sub">vs. 3.00M for secp256r1 (~5.19M full tx)</span>
+              </div>
+              <div>
+                <dt class="placard-label">ML-DSA-44 fee delta</dt>
+                <dd class="spec-figure num">+0.00054 XLM</dd>
+                <span class="specimen-sub">over classical Ed25519 operator</span>
+              </div>
+              <div>
+                <dt class="placard-label">Cold key storage</dt>
+                <dd class="spec-figure num">81× smaller</dd>
+                <span class="specimen-sub">2,592 B ML-DSA-87 key hashed to 32 B</span>
+              </div>
+            </dl>
+            <p class="arrival-footnote">
+              Pinned Testnet Vault:
+              <a href="https://stellar.expert/explorer/testnet/contract/CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS" target="_blank" rel="noopener noreferrer">CBCEB6UU…QEXTS</a>
+              · Mainnet Canary (0 TVL):
+              <a href="https://stellar.expert/explorer/public/contract/CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB" target="_blank" rel="noopener noreferrer">CDBZIZ…O3PB</a>
+              · Guides: <a href="./llms.txt">llms.txt</a>, <a href="./agent-guide.json">agent-guide.json</a>
+            </p>
+          </section>
+        </div>
       </div>
 
       <div
@@ -155,17 +204,17 @@
       <details id="execution-ledger-drawer" class="ledger-drawer">
         <summary class="ledger-drawer-summary">
           <span class="ledger-summary-left">
-            <span class="placard-label">EXECUTION LEDGER</span>
+            <span class="placard-label">Transaction Log</span>
             <span id="ledger-count-badge" class="badge badge-neutral num">0 events</span>
           </span>
-          <span id="pipeline-indicator" class="pipeline-strip" aria-live="polite">
+          <span id="pipeline-indicator" class="pipeline-strip">
             <span class="beat-pill">Ready</span>
           </span>
         </summary>
         <div class="ledger-drawer-body">
-          <div id="tx-receipt-log" class="receipt-log" aria-live="polite">
+          <div id="tx-receipt-log" class="receipt-log">
             <p class="diff-caption">
-              No session transactions yet. Start the Guided Proof Tour in Showroom to record live Stellar Testnet receipts.
+              No transactions recorded yet. Run any step in Live Demo to log Stellar Testnet receipts.
             </p>
           </div>
         </div>
@@ -175,7 +224,7 @@
     <dialog id="report-dialog" class="showroom-dialog" aria-labelledby="report-dialog-title">
       <div class="dialog-header">
         <div>
-          <span class="placard-label">MACHINE-READABLE VERIFICATION BUNDLE</span>
+          <span class="placard-label">Verification Report (JSON)</span>
           <h2 id="report-dialog-title" class="dialog-title">mux204.verification-report.v1</h2>
         </div>
         <button type="button" id="btn-close-report-dialog" class="btn-detent" aria-label="Close report dialog">
@@ -183,7 +232,7 @@
         </button>
       </div>
       <p class="diff-caption">
-        Strict public-field projection — contains live transaction hashes, ledger clocks, CPU/byte telemetry, witness sizes, and contract error unwraps. Zero secret seeds are ever included.
+        Public fields only: transaction hashes, ledger numbers, CPU and byte counts, signature sizes, and decoded contract errors. Secret keys are never included.
       </p>
       <div class="btn-cluster dialog-actions">
         <button type="button" class="btn btn-primary btn-compact" data-copy-report="true">Copy JSON</button>
@@ -194,8 +243,8 @@
 
     <dialog id="mobile-index-dialog" class="showroom-dialog" aria-labelledby="mobile-index-title">
       <div class="dialog-header">
-        <h2 id="mobile-index-title" class="dialog-title">Exhibit Index (15 Proofs)</h2>
-        <button type="button" id="btn-close-mobile-index" class="btn-detent" aria-label="Close exhibit index">
+        <h2 id="mobile-index-title" class="dialog-title">Test Steps (15)</h2>
+        <button type="button" id="btn-close-mobile-index" class="btn-detent" aria-label="Close test steps menu">
           Done
         </button>
       </div>
@@ -205,10 +254,10 @@
     <footer class="site-footer">
       <div class="shell-container footer-inner">
         <p class="footer-note">
-          <code>mux204</code> — Clean-room MIT / Apache-2.0 • Build target:
-          <code>soroban-sdk 30.0.0</code> (<code>wasm32v1-none</code>) • Unaudited prototype •
-          Protocol 30 Boundary: outer Stellar fee-payer envelopes remain classical Ed25519 while treasury
-          principal and policy rules are enforced inside <code>__check_auth</code> by NIST FIPS 204 <code>ML-DSA</code>.
+          <code>mux204</code> (MIT / Apache-2.0), built with <code>soroban-sdk 30.0.0</code>
+          (<code>wasm32v1-none</code>). Unaudited prototype. Protocol 30 boundary: outer Stellar L1
+          fee-payer envelopes remain classical Ed25519; treasury principal and policy checks are
+          enforced inside <code>__check_auth</code> using NIST FIPS 204 <code>ML-DSA</code>.
         </p>
       </div>
     </footer>

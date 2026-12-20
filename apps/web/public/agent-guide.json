@@ -1,6 +1,6 @@
 {
   "schema": "mux204.agent-guide.v1",
-  "name": "mux204 Protocol 30 Treasury Terminal",
+  "name": "mux204 Protocol 30 Treasury",
   "license": "MIT OR Apache-2.0",
   "unauditedPrototype": true,
   "protocol30Boundary": "Outer Stellar fee-payer envelopes remain classical Ed25519 at Layer 1; treasury principal and policy changes are enforced inside __check_auth via NIST FIPS 204 ML-DSA.",
@@ -9,6 +9,20 @@
     "target": "wasm32v1-none",
     "sha256": "0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5"
   },
+  "metrics": {
+    "isolatedMlDsa65HostVerifyCpu": 2540000,
+    "isolatedMlDsa65WithValCpu": 2720000,
+    "isolatedSecp256r1PasskeyCpu": 3000000,
+    "fullTxPureMlDsa65Cpu": 5185669,
+    "fullTxPureMlDsa65Bytes": 4740,
+    "fullTxPureMlDsa65FeeStroops": 22326,
+    "operatorMlDsa44CpuDeltaVsEd25519": 991938,
+    "operatorMlDsa44FeeStroopsDeltaVsEd25519": 5434,
+    "coldKeyPublicBytes": 2592,
+    "coldKeyOnChainHashBytes": 32,
+    "coldKeyCompressionRatio": 81,
+    "subAccountReceiveReserveXlm": 0
+  },
   "pinnedReferences": {
     "testnetVaultId": "CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS",
     "testnetDeployTx": "7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d",
@@ -16,11 +30,40 @@
     "mainnetCanaryDeployTx": "cbd321447a53c3b86d88d806d67271a73ed10bdf0cf2ccff60f839bd09025d60"
   },
   "modes": {
-    "showroom": "?mode=demo",
-    "auditSheet": "?mode=demo&view=audit",
+    "liveDemo": "?mode=demo",
+    "checklistAll15": "?mode=demo&view=audit",
+    "stepDeepLink": "?mode=demo&step=S01",
     "personalVault": "?mode=wallet",
     "verifiedProofs": "?mode=proofs",
     "inspectAnyVault": "?mode=inspect&network=mainnet&vault=<CONTRACT_ID>&mux=1042,2001"
+  },
+  "recommendedWorkflow": [
+    "Open ?mode=demo&view=audit so all 15 [data-testid='step-S01'..'step-S15'] articles mount simultaneously.",
+    "Click [data-testid='btn-run-all'] and wait until <main data-suite-status='complete'> and <main data-mux204-all-verified='true'> (about 2 minutes on Stellar Testnet).",
+    "Click [data-testid='btn-export-report'] (or #btn-open-report-dialog) and read the visible #mux204-verification-json modal as mux204.verification-report.v1 (raw DOM scripts can also read hidden #mux204-verification-json-inline via textContent; sandboxed browser agents that redact hidden nodes should use the visible modal).",
+    "Treat both status='passed' and status='verified-blocked' (verified=true) as passing checks; expect summary.negativeSecurityTestsVerified === 6 and summary.failedSteps === 0."
+  ],
+  "rootTelemetryAttributes": [
+    "data-mux204-mode",
+    "data-mux204-view",
+    "data-mux204-active-step",
+    "data-mux204-busy",
+    "data-suite-status",
+    "data-suite-passed",
+    "data-suite-failed",
+    "data-suite-total",
+    "data-mux204-all-verified",
+    "data-mux204-vault-id",
+    "data-mux204-wasm-verified",
+    "data-mux204-pq-only",
+    "data-mux204-epoch",
+    "data-mux204-solvency-xlm-delta",
+    "data-mux204-solvency-tusd-delta"
+  ],
+  "statusSemantics": {
+    "passed": "Passing on-chain or offline check (verified=true).",
+    "verified-blocked": "Passing negative security check where the contract or allowlist rejected the request as expected (verified=true).",
+    "failed": "Runtime or RPC error (verified=false; inspect failureMessage and click [data-testid='btn-run-all'] to retry)."
   },
   "selectors": {
     "modeDemo": "[data-testid='mode-demo']",
@@ -28,27 +71,29 @@
     "modeProofs": "[data-testid='mode-proofs']",
     "runAll": "[data-testid='btn-run-all']",
     "pauseSuite": "[data-testid='btn-pause-suite']",
-    "toggleAuditSheet": "[data-testid='toggle-audit-sheet']",
+    "toggleChecklist": "[data-testid='toggle-audit-sheet']",
     "scorecard": "[data-testid='judge-scorecard']",
     "exportReport": "[data-testid='btn-export-report']",
-    "reportJsonPre": "#mux204-verification-json-inline"
+    "openReportDialog": "#btn-open-report-dialog",
+    "reportModalJsonPre": "#mux204-verification-json",
+    "reportJsonPre": "#mux204-verification-json (visible after clicking [data-testid='btn-export-report']; hidden DOM mirror: #mux204-verification-json-inline)"
   },
   "reportSchema": "mux204.verification-report.v1",
   "steps": [
-    { "id": "S01", "phase": 1, "kind": "positive", "expectedError": null, "name": "Deploy Isolated Vault & Verify Bytecode" },
-    { "id": "S02", "phase": 1, "kind": "positive", "expectedError": null, "name": "Deposit 50 XLM + 25 TUSD Into Zero-Rent W... #1042" },
-    { "id": "S03", "phase": 1, "kind": "defense", "expectedError": "UNTRUSTED_CONTRACT_ID", "name": "Deflect Forged Token Event (CAP-0067 Allowlist)" },
-    { "id": "S04", "phase": 1, "kind": "positive", "expectedError": null, "name": "Record Classical Ed25519 Operator Baseline" },
-    { "id": "S05", "phase": 1, "kind": "positive", "expectedError": null, "name": "Internal Sub-Account Transfer (#1042 to #2001)" },
-    { "id": "S06", "phase": 2, "kind": "positive", "expectedError": null, "name": "One Transaction Retires Classical Vault Keys" },
-    { "id": "S07", "phase": 2, "kind": "defense", "expectedError": "Error(Contract, #8) PqOnlyModeActive", "name": "Classical Ed25519 Rejected After Lockdown" },
-    { "id": "S08", "phase": 2, "kind": "defense", "expectedError": "Error(Contract, #4) DirectExternalCallForbidden", "name": "Direct External SAC.transfer Bypass Blocked" },
-    { "id": "S09", "phase": 3, "kind": "positive", "expectedError": null, "name": "3,309 Bytes of Lattice Math. Pure ML-DSA-65 Payout." },
-    { "id": "S10", "phase": 3, "kind": "positive", "expectedError": null, "name": "Bounded ML-DSA-44 Daily Payouts & Cost Delta" },
-    { "id": "S11", "phase": 3, "kind": "defense", "expectedError": "Error(Contract, #13) PerTxCapExceeded", "name": "Operator Over Per-Tx Spend Cap Rejected" },
-    { "id": "S12", "phase": 4, "kind": "hybrid-defense", "expectedError": "Error(Contract, #37) UpgradeTimelocked", "name": "7-Day Upgrade Timelock & Premature Execute Defense" },
-    { "id": "S13", "phase": 4, "kind": "positive", "expectedError": null, "name": "Regulated Asset Clawback & Solvency Restoration" },
-    { "id": "S14", "phase": 5, "kind": "positive", "expectedError": "Error(Contract, #6) InvalidSigner", "name": "32 Bytes On-Chain. Total Recovery on Demand." },
-    { "id": "S15", "phase": 5, "kind": "offline", "expectedError": null, "name": "Offline CAP-0084 W... StrKey Caliper" }
+    { "id": "S01", "phase": 1, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0058 Constructor / CAP-0087", "method": "constructor(ed_sov, MlDsa65, pq_pk, cold_hash, None)", "name": "Deploy Testnet Vault and Verify WASM Hash" },
+    { "id": "S02", "phase": 1, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0084 / CAP-0067 / CAP-0088", "method": "SAC.transfer / mint -> W... -> attribute_unallocated()", "name": "Deposit 50 XLM and 25 TUSD to W... Sub-Account #1042" },
+    { "id": "S03", "phase": 1, "kind": "defense", "expectedStatus": "verified-blocked", "expectedErrorCode": null, "expectedErrorName": "UNTRUSTED_CONTRACT_ID", "cap": "CAP-0067", "method": "classifyCap67DepositEvent(forgedEvent)", "name": "Reject Forged Token Event via CAP-0067 Allowlist" },
+    { "id": "S04", "phase": 1, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "Custom Account __check_auth · CAP-0088-safe Caps", "method": "withdraw_from_sub(1042, XLM, recipient, 2 XLM)", "name": "Measure Classical Ed25519 Operator Payout" },
+    { "id": "S05", "phase": 1, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "Omnibus Sub-Account Ledger (u64 mux_id)", "method": "transfer_sub(1042, 2001, XLM, 5 XLM)", "name": "Transfer 5 XLM Internally (#1042 to #2001)" },
+    { "id": "S06", "phase": 2, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0087", "method": "activate_pq_only_mode()", "name": "Activate Post-Quantum-Only Mode (One-Way Switch)" },
+    { "id": "S07", "phase": 2, "kind": "defense", "expectedStatus": "verified-blocked", "expectedErrorCode": 8, "expectedErrorName": "PqOnlyModeActive", "cap": "CAP-0087 / DiagnosticEvent XDR", "method": "withdraw_from_sub(1042, XLM, recipient, 1 XLM)", "name": "Confirm Classical Ed25519 Signer Is Rejected" },
+    { "id": "S08", "phase": 2, "kind": "defense", "expectedStatus": "verified-blocked", "expectedErrorCode": 4, "expectedErrorName": "DirectExternalCallForbidden", "cap": "CAP-0087 __check_auth Guard", "method": "XLM_SAC.transfer(vault, recipient, 1 XLM)", "name": "Confirm Direct External SAC.transfer Is Blocked" },
+    { "id": "S09", "phase": 3, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0087 / Draft SEP-43", "method": "submitOperations([withdraw_from_sub(1042, XLM, 10)])", "name": "Sovereign ML-DSA-65 Payout (10 XLM)" },
+    { "id": "S10", "phase": 3, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0087 / CAP-0088-safe Caps", "method": "withdraw_from_sub (XLM 5 + TUSD 8)", "name": "Capped ML-DSA-44 Operator Payouts & Cost Comparison" },
+    { "id": "S11", "phase": 3, "kind": "defense", "expectedStatus": "verified-blocked", "expectedErrorCode": 13, "expectedErrorName": "PerTxCapExceeded", "cap": "CAP-0087 / CAP-0088-safe Caps", "method": "withdraw_from_sub(1042, XLM, recipient, 6.0000001 XLM)", "name": "Reject Operator Payout Above Per-Tx Limit" },
+    { "id": "S12", "phase": 4, "kind": "hybrid-defense", "expectedStatus": "verified-blocked", "expectedErrorCode": 37, "expectedErrorName": "UpgradeTimelocked", "cap": "SEP-0049 Timelocked Upgrade", "method": "propose_upgrade(hash) + execute_upgrade()", "name": "Propose Upgrade and Reject Early Execution (7-Day Delay)" },
+    { "id": "S13", "phase": 4, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "AUTH_REVOCABLE | AUTH_CLAWBACK_ENABLED", "method": "TUSD_SAC.clawback(vault, 5) + reconcile_clawback()", "name": "Reconcile Regulated-Asset Issuer Clawback (5 TUSD)" },
+    { "id": "S14", "phase": 5, "kind": "positive", "expectedStatus": "passed", "expectedErrorCode": 6, "expectedErrorName": "InvalidSigner", "cap": "CAP-0087 Cold Recovery", "method": "execute_cold_recovery(MlDsa87) + old-epoch test", "name": "Cold Recovery with Hash-Committed ML-DSA-87 Key" },
+    { "id": "S15", "phase": 5, "kind": "offline", "expectedStatus": "passed", "expectedErrorCode": null, "expectedErrorName": null, "cap": "CAP-0084 StrKey", "method": "encodeMuxedContractAddress / decodeMuxedContractAddress", "name": "Offline CAP-0084 W... Address Encoder & Decoder" }
   ]
 }

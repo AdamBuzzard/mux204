@@ -47,7 +47,7 @@ export function renderProofMatrixTableHtml(rows, { caption, network = "testnet" 
         <caption id="telemetry-caption">${escapeHtml(caption)}</caption>
         <thead>
           <tr>
-            <th scope="col">Proof &amp; Cryptographic Path</th>
+            <th scope="col">Test &amp; Auth Path</th>
             <th scope="col">Outcome</th>
             <th scope="col">Full-Tx CPU</th>
             <th scope="col">Envelope Bytes</th>
@@ -66,9 +66,9 @@ export function renderProofMatrixTableHtml(rows, { caption, network = "testnet" 
 export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
   const pqBadge =
     snapshot?.pqOnlyMode === true
-      ? `<span class="badge badge-crimson">LOCKED (PQ-Only)</span>`
+      ? `<span class="badge badge-steel">✓ PQ-Only</span>`
       : snapshot?.pqOnlyMode === false
-        ? `<span class="badge badge-amber">HYBRID MODE</span>`
+        ? `<span class="badge badge-amber">Hybrid Mode</span>`
         : `<span class="badge badge-neutral">Loading RPC…</span>`;
 
   const subXlm =
@@ -81,7 +81,7 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
       : "syncing…";
   const epochLabel =
     snapshot && snapshot.signerEpoch !== undefined
-      ? `Epoch ${snapshot.signerEpoch} • pq_only_mode = ${String(snapshot.pqOnlyMode)}`
+      ? `Epoch ${snapshot.signerEpoch} · ${snapshot.pqOnlyMode ? "Ed25519 disabled" : "pq_only_mode = false"}`
       : "syncing…";
   const solvencyOk = snapshot && snapshot.xlmDelta === 0n && snapshot.tusdDelta === 0n;
   const solvencyLabel = snapshot
@@ -106,7 +106,7 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
 
   const headingHtml = embedded
     ? `<p class="muted-text">
-        Queried directly on Stellar Testnet with zero wallet extension &amp; zero Friendbot calls.
+        Read directly from Stellar Testnet RPC without a wallet or Friendbot funding.
         Vault:
         <a href="${explorerContractUrl(PINNED_VAULT_ID, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
           PINNED_VAULT_ID,
@@ -117,9 +117,9 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
         )}</a>
       </p>`
     : `<div>
-        <h2 id="pinned-heading">Instant &lt;1s Read-Only Proof &amp; Live Protocol 30 Metering</h2>
+        <h2 id="pinned-heading">Pinned Testnet Proof &amp; Transaction Costs</h2>
         <p class="muted-text">
-          Queried directly on Stellar Testnet with zero wallet extension &amp; zero Friendbot calls.
+          Read directly from Stellar Testnet RPC without a wallet or Friendbot funding.
           Vault:
           <a href="${explorerContractUrl(PINNED_VAULT_ID, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
             PINNED_VAULT_ID,
@@ -132,7 +132,7 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
       </div>`;
 
   const tableHtml = renderProofMatrixTableHtml(VERIFIED_SPIKE_ROWS, {
-    caption: "Hardened Testnet Proof Matrix (CBCEB6UU…QEXTS • Max Cap: 400,000,000 CPU / 132,096 B)",
+    caption: "Pinned Testnet Proof Results (CBCEB6UU…QEXTS; Protocol 30 limits: 400,000,000 CPU, 132,096 B)",
     network: "testnet",
   });
 
@@ -148,7 +148,7 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <span class="kpi-label">Pinned Vault Posture</span>
+        <span class="kpi-label">Pinned Vault Auth Mode</span>
         <div class="kpi-value">${pqBadge}</div>
         <span class="mono-meta">${escapeHtml(epochLabel)}</span>
       </div>
@@ -168,7 +168,7 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
         <span class="mono-meta">+991,938 CPU (+0.25% of 400M cap)</span>
       </div>
       <div class="kpi-card">
-        <span class="kpi-label">Hardened WASM Artifact</span>
+        <span class="kpi-label">Compiled WASM</span>
         <div class="kpi-value">${PINNED_WASM_BYTES.toLocaleString("en-US")} bytes</div>
         <span class="mono-meta" title="SHA-256 ${PINNED_WASM_SHA256}">sha256: ${shortStr(
           PINNED_WASM_SHA256,
@@ -179,13 +179,12 @@ export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
     </div>
 
     <div class="callout">
-      <strong>Isolated Host Verify vs. Full End-to-End Transaction Cost:</strong>
-      Isolated Protocol 30 <code>ml_dsa_65_verify</code> executes in <strong>~2.54M CPU</strong>
-      (~2.72M with host <code>Val</code> deserialization, vs. <strong>3.00M CPU</strong> for
-      <code>secp256r1</code> passkeys). The live table below reports <strong>full end-to-end
-      Pass-2 enforcing transaction CPU</strong> (including WASM instantiation, <code>__check_auth</code>,
-      persistent storage I/O, and SAC <code>transfer</code>), post-sign bytes, and actual stroops
-      charged on Testnet.
+      <strong>Host verify vs. full transaction cost:</strong>
+      Isolated CAP-0087 <code>ml_dsa_65_verify</code> takes <strong>~2.54M CPU</strong>
+      (~2.72M with host <code>Val</code> deserialization), compared to <strong>3.00M CPU</strong> for
+      <code>secp256r1</code>. The table below reports full Pass-2 enforcing transaction CPU (WASM
+      instantiation, <code>__check_auth</code>, storage I/O, and SAC <code>transfer</code>), signed
+      transaction size, and actual stroops charged on Testnet.
     </div>
 
     ${tableHtml}

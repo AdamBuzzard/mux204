@@ -51,9 +51,9 @@ function renderMainnetCanaryModeHtml(state) {
   if (canary.vaultId) {
     const pqBadge =
       snap?.pqOnlyMode === true
-        ? `<span class="badge badge-crimson">LOCKED (PQ-Only)</span>`
+        ? `<span class="badge badge-steel">✓ PQ-Only</span>`
         : snap?.pqOnlyMode === false
-          ? `<span class="badge badge-amber">HYBRID MODE</span>`
+          ? `<span class="badge badge-amber">Hybrid Mode</span>`
           : `<span class="badge badge-neutral">Syncing Mainnet…</span>`;
     const ttlDays =
       snap?.ttlLedgers != null ? Math.floor((snap.ttlLedgers * 5) / 86_400) : null;
@@ -94,7 +94,7 @@ function renderMainnetCanaryModeHtml(state) {
     return `
       <div class="panel-head-row">
         <p class="muted-text">
-          Live Stellar Mainnet canary telemetry (read-only RPC). Vault:
+          Read-only Mainnet canary state via public RPC. Vault:
           <a href="${explorerContractUrl(canary.vaultId, "mainnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
             canary.vaultId,
           )}</a>
@@ -127,7 +127,7 @@ function renderMainnetCanaryModeHtml(state) {
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Canary Vault Posture</span>
+          <span class="kpi-label">Canary Auth Mode</span>
           <div class="kpi-value">${pqBadge}</div>
           <span class="mono-meta">${
             snap ? `Epoch ${snap.signerEpoch} • pq_only_mode = ${String(snap.pqOnlyMode)}` : "syncing…"
@@ -166,9 +166,9 @@ function renderMainnetCanaryModeHtml(state) {
     <div class="panel-head-row">
       <div>
         <p class="muted-text">
-          Live Stellar Mainnet Protocol 30 readiness check (read-only RPC — zero wallet extensions,
-          zero keys in browser). Pin a canary contract ID in <code>apps/web/src/lib/constants.js</code>
-          after running the disposable zero-TVL canary script.
+          Read-only Mainnet Protocol 30 check via public RPC (no wallet or private keys required).
+          To pin a canary deployment, run <code>scripts/mainnet-canary.mjs</code> and record its
+          contract ID in <code>apps/web/src/lib/constants.js</code>.
         </p>
       </div>
       <div class="btn-cluster">
@@ -238,8 +238,8 @@ function renderMainnetCanaryModeHtml(state) {
 function renderInspectResultsHtml(snap) {
   const networkLabel = snap.network === "mainnet" ? "Mainnet" : "Testnet";
   const postureBadge = snap.pqOnlyMode
-    ? `<span class="badge badge-crimson">LOCKED (PQ-Only)</span>`
-    : `<span class="badge badge-amber">HYBRID MODE</span>`;
+    ? `<span class="badge badge-steel">✓ PQ-Only</span>`
+    : `<span class="badge badge-amber">Hybrid Mode</span>`;
 
   const wasmLabel =
     snap.matchesPinnedWasm === true
@@ -309,10 +309,10 @@ function renderInspectResultsHtml(snap) {
   const unverifiedBannerHtml = isUnverifiedWasm
     ? `
       <div class="callout callout-crimson" role="alert">
-        <strong>UNVERIFIED WASM — NOT PINNED <code>mux204</code>:</strong>
+        <strong>Unverified bytecode (not pinned <code>mux204</code>):</strong>
         This contract's on-chain bytecode hash does not match the pinned <code>mux204</code>
         release (<code>${escapeHtml(shortStr(PINNED_WASM_SHA256, 10, 8))}</code>). Do not send
-        funds unless you independently audited this contract.
+        funds unless you have independently verified its source and bytecode.
       </div>
     `
     : "";
@@ -355,7 +355,7 @@ function renderInspectResultsHtml(snap) {
     ${unverifiedBannerHtml}
     <div class="kpi-grid">
       <div class="kpi-card">
-        <span class="kpi-label">Vault Posture &amp; Epoch</span>
+        <span class="kpi-label">Vault Auth Mode &amp; Epoch</span>
         <div class="kpi-value">${postureBadge}</div>
         <span class="mono-meta">Epoch ${snap.signerEpoch} • ${snap.sovereignCount} sovereign(s) • upgrades ${
           snap.upgradesFrozen ? "frozen" : "timelocked"
@@ -444,7 +444,7 @@ function renderInspectModeHtml(state) {
 
   return `
     <div class="panel-head-row">
-      <span class="badge badge-steel">READ-ONLY RPC MONITOR • Zero private keys or wallet extensions</span>
+      <span class="badge badge-steel">Read-only RPC query (no wallet or private keys required)</span>
     </div>
 
     <form id="vault-inspect-form" class="monitor-form" novalidate>
@@ -536,9 +536,9 @@ function renderInspectModeHtml(state) {
 export function renderVaultMonitorHtml(state) {
   const mode = state.monitorMode || "testnet";
   const modes = [
-    { id: "testnet", label: "Testnet Proof (Pinned)" },
+    { id: "testnet", label: "Testnet Proof" },
     { id: "mainnet", label: "Mainnet Canary" },
-    { id: "inspect", label: "Inspect Any Vault (Mainnet / Testnet)" },
+    { id: "inspect", label: "Inspect Vault" },
   ];
 
   const modeTabsHtml = modes
@@ -551,6 +551,7 @@ export function renderVaultMonitorHtml(state) {
           class="monitor-mode-tab"
           id="monitor-tab-${m.id}"
           data-monitor-mode="${m.id}"
+          aria-controls="monitor-panel-${m.id}"
           aria-selected="${String(selected)}"
           tabindex="${selected ? "0" : "-1"}"
         >
@@ -571,7 +572,7 @@ export function renderVaultMonitorHtml(state) {
 
   return `
     <div class="panel-head-row">
-      <h2 id="pinned-heading">Read-Only Protocol 30 Vault Monitor &amp; Proof Telemetry</h2>
+      <h1 id="pinned-heading" class="exhibit-title">On-Chain Proofs &amp; Vault Inspector</h1>
     </div>
 
     <div
@@ -584,6 +585,7 @@ export function renderVaultMonitorHtml(state) {
     </div>
 
     <div
+      id="monitor-panel-${mode}"
       role="tabpanel"
       aria-labelledby="monitor-tab-${mode}"
       class="monitor-mode-panel"

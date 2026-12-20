@@ -1,5 +1,13 @@
 import { encodeMuxedContractAddress } from "@mux204/sdk";
-import { MAX_TX_BYTES, MAX_TX_CPU, PINNED_WASM_BYTES, explorerContractUrl, explorerTxUrl } from "../lib/constants.js";
+import {
+  MAX_TX_BYTES,
+  MAX_TX_CPU,
+  PINNED_VAULT_ID,
+  PINNED_WASM_BYTES,
+  PINNED_WASM_SHA256,
+  explorerContractUrl,
+  explorerTxUrl,
+} from "../lib/constants.js";
 import { escapeHtml, formatInt, formatPct, formatStroops, shortStr } from "../lib/format.js";
 import {
   MISSION_CHAPTERS,
@@ -12,7 +20,7 @@ import {
   isStepCompleted,
 } from "../lib/mission-steps.js";
 import { renderSplitDiffBoxHtml } from "./diff-box.js";
-import { renderExhibitArtifactHtml, renderTitaniumKeycardHtml } from "./exhibits.js";
+import { renderExhibitArtifactHtml, renderSpoofGateHtml, renderTitaniumKeycardHtml } from "./exhibits.js";
 
 function statusGlyph(status) {
   if (status === "passed") return "✓";
@@ -23,13 +31,29 @@ function statusGlyph(status) {
   return "○";
 }
 
+function statusAccessibleLabel(status) {
+  if (status === "passed") return "Verified on-chain";
+  if (status === "verified-blocked") return "Rejected as expected (passing defense)";
+  if (status === "running") return "Running";
+  if (status === "failed") return "Failed — retry needed";
+  if (status === "ready") return "Ready";
+  return "Locked — complete prior step";
+}
+
 function statusBadgeHtml(status) {
   if (status === "passed") return `<span class="badge badge-emerald">✓ Verified On-Chain</span>`;
-  if (status === "verified-blocked") return `<span class="badge badge-defense">✓ Blocked (Verified)</span>`;
-  if (status === "running") return `<span class="badge badge-amber">◆ Executing…</span>`;
+  if (status === "verified-blocked") return `<span class="badge badge-defense">✓ Rejected as expected</span>`;
+  if (status === "running") return `<span class="badge badge-amber">◆ Running…</span>`;
   if (status === "failed") return `<span class="badge badge-crimson">! Retry Needed</span>`;
   if (status === "ready") return `<span class="badge badge-neutral">● Ready</span>`;
   return `<span class="badge badge-neutral">○ Locked</span>`;
+}
+
+function formatUtcTimeMs(msRaw) {
+  const n = Number(msRaw);
+  if (!Number.isFinite(n) || n <= 0) return `ms ${msRaw}`;
+  const d = new Date(n);
+  return `${d.toISOString().slice(11, 23)} UTC`;
 }
 
 function renderInlineCodecHtml(state) {
@@ -54,7 +78,7 @@ function renderInlineCodecHtml(state) {
         </div>
       </div>
       <div id="w-inspector-decoded">
-        ${renderTitaniumKeycardHtml(wVal.trim(), { label: "DECODED CAP-0084 ANATOMY" })}
+        ${renderTitaniumKeycardHtml(wVal.trim(), { label: "Decoded CAP-0084 Address" })}
       </div>
       <div class="field-row">
         <div class="field-group">
@@ -72,7 +96,7 @@ function renderInlineCodecHtml(state) {
         ${
           encodedPreview
             ? `<div class="diff-lens-header">
-                 <span class="placard-label">ENCODED W... ADDRESS</span>
+                 <span class="placard-label">Encoded W... Address</span>
                  <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encodedPreview)}">Copy W...</button>
                </div>
                <div class="num w-full-code">${escapeHtml(encodedPreview)}</div>`
@@ -99,17 +123,28 @@ function renderProofStripHtml(step, result) {
     metrics.push(`Ledger #${formatInt(result.ledger)}`);
   }
   if (result.closeTimeMs != null) {
-    metrics.push(`ms ${result.closeTimeMs}`);
+    metrics.push(formatUtcTimeMs(result.closeTimeMs));
+  }
+
+  let noTxLabel = "";
+  if (!result.txHash && result.status === "verified-blocked") {
+    if (step.id === "S03") {
+      noTxLabel = "Rejected locally by CAP-0067 allowlist (0 RPC calls)";
+    } else if (result.diffData?.simulationPass === 1) {
+      noTxLabel = "Rejected in Pass-1 simulation (0 XLM fee spent)";
+    } else {
+      noTxLabel = "Rejected in Pass-2 enforce simulation (0 XLM fee spent)";
+    }
   }
 
   return `
-    <div class="plinth-proof-strip" data-step-proof="${escapeHtml(step.id)}">
+    <div class="plinth-proof-strip" data-step-proof="${escapeHtml(step.id)}"${result.closeTimeMs != null ? ` data-close-time-ms="${escapeHtml(String(result.closeTimeMs))}"` : ""}>
       <div class="proof-links-row">
         ${
           result.txHash
             ? `<a href="${explorerTxUrl(result.txHash, "testnet")}" target="_blank" rel="noopener noreferrer" class="proof-link num" aria-label="View transaction on StellarExpert">StellarExpert ↗ ${escapeHtml(shortStr(result.txHash, 8, 8))}</a>`
-            : result.status === "verified-blocked"
-              ? `<span class="num proof-meta">Simulated in Pass-2 enforce (0 gas spent)</span>`
+            : noTxLabel
+              ? `<span class="num proof-meta">${escapeHtml(noTxLabel)}</span>`
               : ""
         }
         ${
@@ -128,21 +163,35 @@ function renderProofStripHtml(step, result) {
   `;
 }
 
+function renderPinnedAnchorStripHtml() {
+  return `
+    <div class="arrival-anchor-strip">
+      <span class="num">
+        Pinned Testnet Vault:
+        <a href="${explorerContractUrl(PINNED_VAULT_ID, "testnet")}" target="_blank" rel="noopener noreferrer">${escapeHtml(shortStr(PINNED_VAULT_ID, 8, 6))} ↗</a>
+      </span>
+      <span class="num">${PINNED_WASM_BYTES.toLocaleString("en-US")} B wasm32v1-none</span>
+      <span class="num">SHA-256 ${escapeHtml(shortStr(PINNED_WASM_SHA256, 8, 6))}</span>
+      <span>12 proofs verified on-chain</span>
+    </div>
+  `;
+}
+
 function renderPlinthTelemetryFooterHtml(session) {
   const st = session?.state ?? null;
   const vaultText = session ? shortStr(session.vaultContractId, 6, 6) : "Not deployed";
-  const postureText = st ? (st.pqOnlyMode ? `PQ-ONLY · E${st.signerEpoch}` : `HYBRID · E${st.signerEpoch}`) : "Awaiting boot";
-  const subText = st ? `${formatStroops(st.subXlm1042)} XLM · ${formatStroops(st.subTusd1042)} TUSD` : "0 XLM · 0 TUSD";
+  const postureText = st ? (st.pqOnlyMode ? `PQ-only (Epoch ${st.signerEpoch})` : `Hybrid (Epoch ${st.signerEpoch})`) : "Not deployed";
+  const subText = st ? `${formatStroops(st.subXlm1042)} XLM / ${formatStroops(st.subTusd1042)} TUSD` : "0 XLM / 0 TUSD";
   const solvencyText = st
     ? st.xlmDelta === 0n && st.tusdDelta === 0n
-      ? "✓ 1:1 EXACT"
+      ? "1:1 balanced"
       : `Δ ${formatStroops(st.xlmDelta)}`
     : "—";
 
   return `
-    <dl class="plinth-telemetry" aria-label="Live vault telemetry">
+    <dl class="plinth-telemetry" aria-label="Session vault status">
       <div>
-        <dt class="placard-label">VAULT</dt>
+        <dt class="placard-label">Vault</dt>
         <dd class="num">${
           session
             ? `<a href="${explorerContractUrl(session.vaultContractId, "testnet")}" target="_blank" rel="noopener noreferrer">${escapeHtml(vaultText)} ↗</a>`
@@ -150,15 +199,15 @@ function renderPlinthTelemetryFooterHtml(session) {
         }</dd>
       </div>
       <div>
-        <dt class="placard-label">POSTURE</dt>
+        <dt class="placard-label">Auth Mode</dt>
         <dd class="num">${escapeHtml(postureText)}</dd>
       </div>
       <div>
-        <dt class="placard-label">SUB #1042</dt>
+        <dt class="placard-label">Sub #1042</dt>
         <dd class="num">${escapeHtml(subText)}</dd>
       </div>
       <div>
-        <dt class="placard-label">SOLVENCY</dt>
+        <dt class="placard-label">Solvency</dt>
         <dd class="num ${st && st.xlmDelta === 0n && st.tusdDelta === 0n ? "text-emerald" : ""}">${escapeHtml(solvencyText)}</dd>
       </div>
     </dl>
@@ -168,18 +217,20 @@ function renderPlinthTelemetryFooterHtml(session) {
 function renderPipelineBeatsHtml(stageTrace) {
   if (!stageTrace || stageTrace.length === 0) return "";
   return `
-    <div class="pipeline-beats" aria-live="polite">
+    <div class="pipeline-beats">
       ${stageTrace
         .map((item, idx) => {
           const label = typeof item === "string" ? item : item?.label ?? "";
           const tone = typeof item === "object" ? item?.tone : null;
           const cls =
-            tone === "blocked"
-              ? "beat-pill beat-pill-defense"
-              : idx === stageTrace.length - 1
-                ? "beat-pill beat-pill-active"
-                : "beat-pill";
-          return `<span class="${cls}">${escapeHtml(label)}</span>`;
+            tone === "error"
+              ? "beat-pill beat-pill-error"
+              : tone === "blocked"
+                ? "beat-pill beat-pill-defense"
+                : idx === stageTrace.length - 1
+                  ? "beat-pill beat-pill-active"
+                  : "beat-pill";
+          return `<span class="${cls}"${tone === "error" ? ' data-stage-outcome="runtime-error"' : tone === "blocked" ? ' data-stage-outcome="expected-defense"' : ""}>${escapeHtml(label)}</span>`;
         })
         .join("")}
     </div>
@@ -193,7 +244,7 @@ function renderAutoTourControlsHtml(state, slot = "rail", { isPrimarySlot = fals
   if (status === "running") {
     return `
       <button type="button" id="btn-pause-tour-${slot}" class="btn btn-secondary btn-compact" data-pause-tour="true"${pauseTestId}>
-        Pause Tour
+        Pause
       </button>
       <button type="button" id="btn-stop-tour-${slot}" class="btn btn-secondary btn-compact" data-stop-tour="true">
         Stop
@@ -203,7 +254,7 @@ function renderAutoTourControlsHtml(state, slot = "rail", { isPrimarySlot = fals
   if (status === "paused") {
     return `
       <button type="button" id="btn-resume-tour-${slot}" class="btn btn-secondary btn-compact" data-run-all-tour="true"${runTestId}>
-        Resume Tour
+        Resume Run
       </button>
       <button type="button" id="btn-stop-tour-${slot}" class="btn btn-secondary btn-compact" data-stop-tour="true">
         Stop
@@ -211,7 +262,7 @@ function renderAutoTourControlsHtml(state, slot = "rail", { isPrimarySlot = fals
     `;
   }
   const completed = getCompletedCount(state.stepResults);
-  const label = completed === MISSION_STEPS.length ? "Tour Complete ✓" : completed > 0 ? "Continue Auto-Tour" : "Run All 15";
+  const label = completed === MISSION_STEPS.length ? "All 15 Complete ✓" : completed > 0 ? "Continue Run" : "Run All 15";
   return `
     <button type="button" id="btn-run-all-${slot}" class="btn btn-secondary btn-compact" data-run-all-tour="true"${runTestId} ${
       state.busyAction && state.autoTourStatus !== "running" ? "disabled" : completed === MISSION_STEPS.length ? "disabled" : ""
@@ -230,6 +281,8 @@ function renderGalleryIndexItemsHtml(state, activeId, { prefix = "rail" } = {}) 
         const res = state.stepResults?.[step.id] ?? null;
         const isCurrent = activeId === step.id;
         const glyph = statusGlyph(st);
+        const a11yStatus = statusAccessibleLabel(st);
+        const verified = isStepCompleted(state.stepResults, step.id);
         const num = String(step.number).padStart(2, "0");
         return `
           <li>
@@ -239,13 +292,15 @@ function renderGalleryIndexItemsHtml(state, activeId, { prefix = "rail" } = {}) 
               data-select-exhibit="${step.id}"
               data-testid="${prefix}-step-${step.id}"
               data-step-id="${step.id}"
+              data-step-kind="${escapeHtml(step.kind)}"
               data-step-status="${st}"
+              data-step-verified="${String(verified)}"
               ${res?.txHash ? `data-tx-hash="${escapeHtml(res.txHash)}"` : ""}
               ${res?.observedErrorCode != null ? `data-observed-error="${escapeHtml(String(res.observedErrorCode))}"` : ""}
               ${isCurrent ? 'aria-current="step"' : ""}
             >
               <span class="rail-num num">${num}</span>
-              <span class="rail-label">${escapeHtml(step.railLabel)}</span>
+              <span class="rail-label">${escapeHtml(step.railLabel)}<span class="visually-hidden"> — ${escapeHtml(a11yStatus)}</span></span>
               <span class="rail-glyph rail-glyph-${st}" aria-hidden="true">${glyph}</span>
             </button>
           </li>
@@ -254,7 +309,7 @@ function renderGalleryIndexItemsHtml(state, activeId, { prefix = "rail" } = {}) 
       .join("");
     return `
       <div class="rail-act">
-        <div class="rail-act-label">${escapeHtml(ch.roman)} · ${escapeHtml(ch.shortLabel)}</div>
+        <div class="rail-act-label">${escapeHtml(`${ch.phase}. ${ch.shortLabel}`)}</div>
         <ul class="rail-list">${itemsHtml}</ul>
       </div>
     `;
@@ -266,7 +321,7 @@ function renderArrivalPlinthHtml(state) {
   return `
     <section class="showroom-plinth arrival-plinth" aria-labelledby="arrival-heading">
       <div class="arrival-eyebrow-row">
-        <span class="placard-label">STELLAR PROTOCOL 30 · NIST FIPS 204</span>
+        <span class="placard-label">Stellar Protocol 30</span>
         <button type="button" class="inline-jump-link" data-jump-mode="proofs">
           Pinned proofs ↗
         </button>
@@ -274,38 +329,41 @@ function renderArrivalPlinthHtml(state) {
 
       <div class="arrival-copy">
         <h1 id="arrival-heading" tabindex="-1" class="display-title">
-          Post-quantum treasury.<br />Zero-rent sub-accounts.
+          Post-quantum omnibus treasury on Stellar Protocol 30
         </h1>
         <p class="editorial-lead">
-          One 39.7 KB Soroban vault. Unlimited <code>W...</code> addresses in. Native <code>ML-DSA</code> out.
+          Classic Stellar accounts lock XLM reserves for every user. <code>mux204</code> is a
+          39,753-byte Soroban contract that receives deposits across unlimited zero-rent
+          <code>W...</code> sub-accounts and authorizes payouts with native NIST FIPS 204
+          <code>ML-DSA</code> inside <code>__check_auth</code>.
         </p>
       </div>
 
       ${
         isBooting && state.launchMessage
           ? `
-            <div class="artifact-well calibration-readout" aria-live="polite">
-              <span class="placard-label">CALIBRATING EPHEMERAL TESTNET VAULT</span>
+            <div class="artifact-well calibration-readout">
+              <span class="placard-label">Deploying Testnet Vault</span>
               <p class="calibration-line num">${escapeHtml(state.launchMessage)}</p>
               ${renderPipelineBeatsHtml(state.stageTrace)}
             </div>
           `
           : `
-            <dl class="arrival-specs" aria-label="Protocol 30 verified metrics">
+            <dl class="arrival-specs" aria-label="Verified Protocol 30 metrics">
               <div>
-                <dt class="placard-label">ISOLATED ML-DSA-65 HOST VERIFY</dt>
-                <dd class="spec-figure num">2.54M</dd>
-                <span class="specimen-sub">vs. 3.00M secp256r1 (~5.19M full tx)</span>
+                <dt class="placard-label">ML-DSA-65 host verify</dt>
+                <dd class="spec-figure num">2.54M CPU</dd>
+                <span class="specimen-sub">vs. 3.00M for secp256r1 (~5.19M full tx)</span>
               </div>
               <div>
-                <dt class="placard-label">PQ OPERATOR DELTA</dt>
-                <dd class="spec-figure num">+0.00054</dd>
-                <span class="specimen-sub">XLM vs. classical Ed25519</span>
+                <dt class="placard-label">ML-DSA-44 fee delta</dt>
+                <dd class="spec-figure num">+0.00054 XLM</dd>
+                <span class="specimen-sub">over classical Ed25519 operator</span>
               </div>
               <div>
-                <dt class="placard-label">COLD KEY COMPRESSION</dt>
-                <dd class="spec-figure num">81×</dd>
-                <span class="specimen-sub">2,592 B → 32 B SHA-256 hash</span>
+                <dt class="placard-label">Cold key storage</dt>
+                <dd class="spec-figure num">81× smaller</dd>
+                <span class="specimen-sub">2,592 B ML-DSA-87 key hashed to 32 B</span>
               </div>
             </dl>
           `
@@ -320,22 +378,51 @@ function renderArrivalPlinthHtml(state) {
           data-testid="btn-run-all"
           ${isBooting ? "disabled" : ""}
         >
-          ${isBooting ? "Calibrating Live Testnet Tour…" : "Begin Live Proof Tour"}
+          ${isBooting ? "Running Testnet Verification…" : "Run All 15 Tests"}
         </button>
         <button
           type="button"
           id="btn-arrival-manual"
           class="btn btn-secondary"
         >
-          Step through manually
+          Run Step by Step
+        </button>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          data-jump-mode="proofs"
+        >
+          Inspect Pinned Proofs
         </button>
       </div>
 
       <p class="arrival-footnote">
-        15 live Protocol 30 Testnet proofs · ~90 seconds · keys held strictly in browser RAM · zero wallet required
+        Runs 15 live Testnet transactions and security checks (~2 minutes). Temporary keys stay in browser RAM; no wallet extension is required.
       </p>
 
-      ${renderPlinthTelemetryFooterHtml(state.session)}
+      <details class="spec-details arrival-glossary">
+        <summary>New to Stellar Protocol 30? Four concepts explained</summary>
+        <dl class="spec-grid">
+          <div>
+            <dt>W... Address (CAP-0084)</dt>
+            <dd>Virtual deposit address encoding a vault contract ID plus a 64-bit customer ID (<code>mux_id</code>) with 0 XLM per-user reserve.</dd>
+          </div>
+          <div>
+            <dt>Token Contract (SAC) &amp; CAP-0067</dt>
+            <dd>Stellar's standardized token contract wrapper for XLM, USDC, and issued assets, emitting deposit events filtered by an allowlist.</dd>
+          </div>
+          <div>
+            <dt>ML-DSA &amp; __check_auth (CAP-0087)</dt>
+            <dd>NIST FIPS 204 post-quantum signatures verified natively in Soroban: <code>ML-DSA-44</code> (capped operator), <code>ML-DSA-65</code> (sovereign), and <code>ML-DSA-87</code> (cold recovery).</dd>
+          </div>
+          <div>
+            <dt>Enforcing Simulation &amp; CAP-0088</dt>
+            <dd>Two-pass simulation runs real on-chain signature checks before spending XLM fees, paired with millisecond ledger close timestamps.</dd>
+          </div>
+        </dl>
+      </details>
+
+      ${state.session ? renderPlinthTelemetryFooterHtml(state.session) : renderPinnedAnchorStripHtml()}
     </section>
   `;
 }
@@ -352,10 +439,11 @@ function renderFocusedExhibitPlinthHtml(state, step) {
   const prevStep = idx > 0 ? MISSION_STEPS[idx - 1] : null;
   const nextStep = idx < MISSION_STEPS.length - 1 ? MISSION_STEPS[idx + 1] : null;
   const doneCount = getCompletedCount(state.stepResults);
+  const isChapterStart = !prevStep || prevStep.chapterId !== step.chapterId;
 
   const btnClass = step.dangerCta && !completed ? "btn btn-danger btn-flagship" : completed ? "btn btn-secondary" : "btn btn-primary btn-flagship";
   const actionLabel = busyHere
-    ? `Executing Exhibit ${String(step.number).padStart(2, "0")}…`
+    ? `Running Step ${String(step.number).padStart(2, "0")}…`
     : completed
       ? step.irreversible
         ? "Verified On-Chain ✓"
@@ -373,14 +461,29 @@ function renderFocusedExhibitPlinthHtml(state, step) {
       ? `
         <div class="finale-seal" role="status">
           <div>
-            <span class="placard-label">SHOWROOM SEAL COMPLETE</span>
-            <strong>15 / 15 Proofs Verified on Stellar Protocol 30</strong>
+            <span class="placard-label">Verification Complete</span>
+            <strong>All 15 Protocol 30 checks passed on Testnet</strong>
           </div>
           <button type="button" class="btn btn-primary" data-open-report="true">
-            Download Proof Bundle (.json)
+            Download Report (.json)
           </button>
         </div>
       `
+      : "";
+
+  const chapterBanner =
+    isChapterStart && chapter
+      ? `
+        <div class="chapter-context-strip">
+          <span class="placard-label">${escapeHtml(`Section ${chapter.phase}: ${chapter.title}`)}</span>
+          <p class="diff-caption">${escapeHtml(chapter.why)}</p>
+        </div>
+      `
+      : "";
+
+  const inlinePauseBtn =
+    state.autoTourStatus === "running"
+      ? `<button type="button" id="btn-pause-tour-plinth" class="btn btn-secondary btn-compact" data-pause-tour="true" data-testid="btn-pause-suite">Pause</button>`
       : "";
 
   return `
@@ -391,29 +494,35 @@ function renderFocusedExhibitPlinthHtml(state, step) {
       data-testid="step-${step.id}"
       data-step-id="${step.id}"
       data-step-phase="${step.phase}"
+      data-step-kind="${escapeHtml(step.kind)}"
       data-step-status="${st}"
       ${step.expectedErrorCode != null ? `data-expected-error="${step.expectedErrorCode}"` : ""}
       ${res?.txHash ? `data-tx-hash="${escapeHtml(res.txHash)}"` : ""}
       ${res?.observedErrorCode != null ? `data-observed-error="${escapeHtml(String(res.observedErrorCode))}"` : ""}
     >
       ${finaleBanner}
+      ${chapterBanner}
 
       <div class="plinth-top-row">
         <span class="placard-label">
-          ACT ${escapeHtml(chapter?.roman ?? "")} · EXHIBIT ${String(step.number).padStart(2, "0")} OF 15 · ${escapeHtml(step.spec.cap)}
+          Step ${String(step.number).padStart(2, "0")} of 15 (${escapeHtml(step.spec.cap)})
         </span>
-        ${statusBadgeHtml(st)}
+        <div class="btn-cluster">
+          ${inlinePauseBtn}
+          ${statusBadgeHtml(st)}
+        </div>
       </div>
 
       <div class="plinth-placard">
         <h1 id="plinth-heading" tabindex="-1" class="exhibit-title">${escapeHtml(step.title)}</h1>
         <p class="editorial-lead">${escapeHtml(step.why)}</p>
+        ${step.verifyCue ? `<p class="verify-cue-line"><strong>How to verify:</strong> ${escapeHtml(step.verifyCue)}</p>` : ""}
         <details class="spec-details">
-          <summary>Technical Specification &amp; On-Chain Method</summary>
+          <summary>Contract Call Details</summary>
           <dl class="spec-grid">
             <div><dt>Method</dt><dd><code>${escapeHtml(step.spec.method)}</code></dd></div>
             <div><dt>Authorization</dt><dd>${escapeHtml(step.spec.auth)}</dd></div>
-            <div><dt>Expected Proof</dt><dd>${escapeHtml(step.spec.expected)}</dd></div>
+            <div><dt>Expected Result</dt><dd>${escapeHtml(step.spec.expected)}</dd></div>
           </dl>
         </details>
       </div>
@@ -428,7 +537,7 @@ function renderFocusedExhibitPlinthHtml(state, step) {
 
       ${
         step.id === "S01" && state.busyAction === "launch" && state.launchMessage
-          ? `<div class="artifact-well calibration-readout" aria-live="polite"><span class="placard-label">LIVE BOOT TRACE</span><p class="calibration-line num">${escapeHtml(state.launchMessage)}</p></div>`
+          ? `<div class="artifact-well calibration-readout"><span class="placard-label">Deployment Progress</span><p class="calibration-line num">${escapeHtml(state.launchMessage)}</p></div>`
           : ""
       }
 
@@ -451,7 +560,7 @@ function renderFocusedExhibitPlinthHtml(state, step) {
           }
           ${
             completed && nextStep
-              ? `<button type="button" class="btn btn-secondary" data-select-exhibit="${nextStep.id}">Next: Exhibit ${String(nextStep.number).padStart(2, "0")} →</button>`
+              ? `<button type="button" class="btn btn-secondary" data-select-exhibit="${nextStep.id}">Next: Step ${String(nextStep.number).padStart(2, "0")} →</button>`
               : ""
           }
         </div>
@@ -464,13 +573,13 @@ function renderFocusedExhibitPlinthHtml(state, step) {
 
       ${renderProofStripHtml(step, res)}
 
-      <nav class="plinth-nav" aria-label="Exhibit navigation">
+      <nav class="plinth-nav" aria-label="Step navigation">
         <button type="button" class="btn-detent" ${prevStep ? `data-select-exhibit="${prevStep.id}"` : `data-select-exhibit="welcome"`}>
-          ← ${prevStep ? `Exhibit ${String(prevStep.number).padStart(2, "0")}` : "Overview"}
+          ← ${prevStep ? `Step ${String(prevStep.number).padStart(2, "0")}` : "Overview"}
         </button>
         <span class="placard-label num">${String(step.number).padStart(2, "0")} / 15</span>
         <button type="button" class="btn-detent" ${nextStep ? `data-select-exhibit="${nextStep.id}"` : "disabled"}>
-          ${nextStep ? `Exhibit ${String(nextStep.number).padStart(2, "0")} →` : "End of Tour"}
+          ${nextStep ? `Step ${String(nextStep.number).padStart(2, "0")} →` : "Last Step"}
         </button>
       </nav>
 
@@ -489,11 +598,20 @@ function renderAuditSheetHtml(state) {
     const busyHere = state.busyAction === `mission-${step.id}` || (step.id === "S01" && state.busyAction === "launch");
     const disableBtn = Boolean(state.busyAction) || (Boolean(lockReason) && !completed) || (completed && step.irreversible && step.id !== "S01");
 
-    const inlineProof = res?.diffData
-      ? renderSplitDiffBoxHtml(res.diffData)
-      : step.id === "S15"
-        ? renderInlineCodecHtml(state)
-        : renderProofStripHtml(step, res);
+    const inlineProofParts = [];
+    if (step.id === "S15") {
+      inlineProofParts.push(renderInlineCodecHtml(state));
+    }
+    if (step.id === "S03" && res?.spoofResult) {
+      inlineProofParts.push(renderSpoofGateHtml(res.spoofResult));
+    }
+    if (res) {
+      inlineProofParts.push(renderProofStripHtml(step, res));
+    }
+    if (res?.diffData) {
+      inlineProofParts.push(renderSplitDiffBoxHtml(res.diffData));
+    }
+    const inlineProof = inlineProofParts.join("");
 
     return `
       <article
@@ -502,6 +620,7 @@ function renderAuditSheetHtml(state) {
         data-testid="step-${step.id}"
         data-step-id="${step.id}"
         data-step-phase="${step.phase}"
+        data-step-kind="${escapeHtml(step.kind)}"
         data-step-status="${st}"
         ${step.expectedErrorCode != null ? `data-expected-error="${step.expectedErrorCode}"` : ""}
         ${res?.txHash ? `data-tx-hash="${escapeHtml(res.txHash)}"` : ""}
@@ -509,7 +628,7 @@ function renderAuditSheetHtml(state) {
       >
         <div class="audit-row-top">
           <div class="audit-row-head">
-            <span class="placard-label num">EX ${String(step.number).padStart(2, "0")}</span>
+            <span class="placard-label num">Step ${String(step.number).padStart(2, "0")}</span>
             <h2 class="audit-title">${escapeHtml(step.title)}</h2>
           </div>
           <div class="audit-row-actions">
@@ -527,6 +646,7 @@ function renderAuditSheetHtml(state) {
           </div>
         </div>
         <p class="diff-caption">${escapeHtml(step.why)}</p>
+        ${step.verifyCue ? `<p class="verify-cue-line"><strong>How to verify:</strong> ${escapeHtml(step.verifyCue)}</p>` : ""}
         ${lockReason && !completed ? `<p id="audit-${step.id}-prereq" class="prereq-note">${escapeHtml(lockReason)}</p>` : ""}
         ${inlineProof}
       </article>
@@ -537,8 +657,8 @@ function renderAuditSheetHtml(state) {
     <section class="audit-sheet-surface" aria-labelledby="audit-sheet-heading">
       <div class="plinth-top-row">
         <div>
-          <span class="placard-label">FULL VERIFICATION CHECKLIST · ALL 15 PROTOCOL 30 EXHIBITS</span>
-          <h1 id="audit-sheet-heading" class="exhibit-title">Deterministic Verification Ledger (${doneCount} / 15)</h1>
+          <span class="placard-label">Protocol 30 Testnet Suite</span>
+          <h1 id="audit-sheet-heading" class="exhibit-title">Verification Checklist (${doneCount} / 15)</h1>
         </div>
         <div class="btn-cluster">
           ${renderAutoTourControlsHtml(state, "audit", { isPrimarySlot: true })}
@@ -563,8 +683,8 @@ export function renderShowroomHtml(state, safeReportJson) {
       ? MISSION_STEP_MAP.get(state.activeExhibitId) ?? MISSION_STEPS[0]
       : null;
   const mobileLabel = activeStep
-    ? `Exhibit ${String(activeStep.number).padStart(2, "0")} / 15 · ${activeStep.railLabel}`
-    : "Overview · 15 Protocol 30 Exhibits";
+    ? `Step ${String(activeStep.number).padStart(2, "0")} / 15 · ${activeStep.railLabel}`
+    : "Overview (15 Protocol 30 Steps)";
 
   const stageHtml =
     state.demoView === "audit"
@@ -573,8 +693,10 @@ export function renderShowroomHtml(state, safeReportJson) {
         ? renderFocusedExhibitPlinthHtml(state, activeStep)
         : renderArrivalPlinthHtml(state);
 
+  const railPrimarySlot = false;
+
   return `
-    <div class="mobile-scrubber" aria-label="Mobile exhibit navigation">
+    <div class="mobile-scrubber" aria-label="Mobile step navigation">
       <button type="button" class="btn-detent mobile-scrubber-btn" id="btn-open-mobile-index">
         <span>${escapeHtml(mobileLabel)}</span>
         <span class="num">${doneCount}/15 ▾</span>
@@ -584,15 +706,15 @@ export function renderShowroomHtml(state, safeReportJson) {
         value="${doneCount}"
         max="${MISSION_STEPS.length}"
         data-complete="${String(allDone)}"
-        aria-label="Mission verification progress"
+        aria-label="Verification progress"
       ></progress>
     </div>
 
     <div class="showroom-grid">
-      <aside class="exhibit-rail" aria-label="Exhibit index">
+      <aside class="exhibit-rail" aria-label="Test steps">
         <div class="rail-scorecard" data-testid="judge-scorecard" data-verified="${doneCount}" data-total="${MISSION_STEPS.length}">
           <div class="rail-score-top">
-            <span class="placard-label">EXHIBIT INDEX</span>
+            <span class="placard-label">Test Steps</span>
             <span class="num rail-score-val">${doneCount} / ${MISSION_STEPS.length}</span>
           </div>
           <progress
@@ -600,7 +722,7 @@ export function renderShowroomHtml(state, safeReportJson) {
             value="${doneCount}"
             max="${MISSION_STEPS.length}"
             data-complete="${String(allDone)}"
-            aria-label="Verified proofs count"
+            aria-label="Completed checks count"
           ></progress>
           <div class="rail-view-switch" role="group" aria-label="Display layout">
             <button
@@ -609,7 +731,7 @@ export function renderShowroomHtml(state, safeReportJson) {
               data-set-demo-view="focus"
               aria-pressed="${String(state.demoView !== "audit")}"
             >
-              Showroom
+              Step View
             </button>
             <button
               type="button"
@@ -623,13 +745,13 @@ export function renderShowroomHtml(state, safeReportJson) {
           </div>
         </div>
 
-        <nav class="rail-nav" aria-label="Protocol 30 exhibits">
+        <nav class="rail-nav" aria-label="Protocol 30 verification steps">
           ${renderGalleryIndexItemsHtml(state, activeStep?.id ?? "welcome", { prefix: "rail" })}
         </nav>
 
         <div class="rail-footer-actions">
           ${renderAutoTourControlsHtml(state, "rail", {
-            isPrimarySlot: state.demoView !== "audit" && Boolean(activeStep),
+            isPrimarySlot: railPrimarySlot || (state.demoView !== "audit" && Boolean(activeStep) && state.autoTourStatus !== "running"),
           })}
           <button type="button" class="btn btn-secondary btn-compact" data-testid="btn-export-report" data-open-report="true">
             JSON Report
@@ -639,20 +761,7 @@ export function renderShowroomHtml(state, safeReportJson) {
 
       <div class="showroom-stage">
         ${stageHtml}
-
-        <details id="verification-report-details" class="witness-drawer inline-report-drawer">
-          <summary class="witness-summary">
-            <span>Machine-Readable Verification Report (<code>mux204.verification-report.v1</code>)</span>
-            <span class="placard-label">${doneCount}/15 RECORDED ▾</span>
-          </summary>
-          <div class="witness-hex-well">
-            <div class="btn-cluster report-inline-actions">
-              <button type="button" class="btn btn-secondary btn-compact" data-copy-report="true">Copy JSON</button>
-              <button type="button" class="btn btn-secondary btn-compact" data-download-report="true">Download .json</button>
-            </div>
-            <pre id="mux204-verification-json-inline" class="diff-code hex-matrix" data-mux204-report>${escapeHtml(safeReportJson)}</pre>
-          </div>
-        </details>
+        <pre id="mux204-verification-json-inline" data-mux204-report hidden>${escapeHtml(safeReportJson)}</pre>
       </div>
     </div>
   `;
@@ -663,7 +772,7 @@ export function renderMobileIndexDrawerContentHtml(state) {
   return `
     <div class="mobile-drawer-body">
       <div class="rail-view-switch" role="group" aria-label="Display layout">
-        <button type="button" class="rail-view-btn" data-set-demo-view="focus" aria-pressed="${String(state.demoView !== "audit")}">Showroom</button>
+        <button type="button" class="rail-view-btn" data-set-demo-view="focus" aria-pressed="${String(state.demoView !== "audit")}">Step View</button>
         <button type="button" class="rail-view-btn" data-set-demo-view="audit" aria-pressed="${String(state.demoView === "audit")}">Checklist (15)</button>
       </div>
       <div class="btn-cluster">

@@ -1,12 +1,14 @@
 # mux204
 
-**Stellar Protocol 30 omnibus treasury: zero-rent `W...` sub-accounts (`CAP-0084`/`67`) with native NIST FIPS 204 `ML-DSA` authorization (`CAP-0087`) and 1-tx Q-Day Lockdown.**
+**Omnibus treasury contract for Stellar Protocol 30 with zero-rent `W...` sub-accounts (`CAP-0084`/`CAP-0067`) and native NIST FIPS 204 `ML-DSA` authorization (`CAP-0087`).**
 
-Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00M` for `secp256r1` passkeys) with a **`+5,434`-stroop (`+0.0005434 XLM`)** live PQ operator delta over Ed25519, letting treasuries support `100k+` users at **`0 XLM` per-sub-account reserve** (vs. `>= 150,000 XLM` locked in `1.5 XLM` per-user `G...` account + 1 trustline reserves). One `< 40 KB` contract (`wasm32v1-none`) enforces FIPS 204 threshold policies inside `__check_auth` while `@mux204/sdk` handles `3.3–7.2 KB` witnesses via two-pass enforcing simulation.
+`mux204` is a `39,753`-byte Soroban contract (`wasm32v1-none`) that receives deposits across unlimited `W...` sub-accounts at `0 XLM` per-user reserve (compared to `150,000+ XLM` locked for `100,000` classic `G...` accounts with one trustline each) and enforces NIST FIPS 204 `ML-DSA` Hybrid AND, PQ-only, and spend-capped policies inside `__check_auth`.
+
+On Protocol 30, isolated `ml_dsa_65_verify` uses `~2.54M` host CPU (versus `3.00M` for `secp256r1`). In live Testnet tests, an `ML-DSA-44` operator payout adds `+991,938` CPU (`+0.25%` of the `400M` limit) and `+5,434` stroops (`+0.0005434 XLM`) over a classical Ed25519 operator. `@mux204/sdk` submits `2.4–7.2 KB` signature payloads via two-pass enforcing simulation and decodes `__check_auth` contract errors from `DiagnosticEvent` XDR.
 
 ---
 
-## Live Mainnet & Testnet Proofs & Quickstart
+## Deployed Contracts & Quickstart
 
 | Artifact | Verified Value |
 | --- | --- |
@@ -15,7 +17,7 @@ Isolated `ml_dsa_65_verify` executes in **`~2.54M` Soroban host CPU** (vs. `3.00
 | Vault Contract (`Testnet`) | [`CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`](https://stellar.expert/explorer/testnet/contract/CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS) |
 | Deploy Transaction | [`7716f879…ef17d`](https://stellar.expert/explorer/testnet/tx/7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d) |
 | Sample `W...` (`mux_id = 1042`) | `WBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEAAAAAAAAAAECKWYY` |
-| Compiled WASM (`wasm32v1-none`) | `39,753` bytes (`30.3%` of `131,072` B cap) • SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5` |
+| Compiled WASM (`wasm32v1-none`) | `39,753` bytes (`30.3%` of `131,072` B cap), SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5` |
 
 ```bash
 git clone https://github.com/AdamBuzzard/mux204.git && cd mux204
@@ -24,15 +26,14 @@ npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP
 npm run test:sdk            # Runs offline @mux204/sdk + FIPS 204 cross-test unit suite
 npm run typecheck:sdk       # Checks strict NodeNext TypeScript definitions against @mux204/sdk
 cargo test --workspace      # Optional: runs Rust contract unit + proptest invariant suite (Rust 1.93.0)
-npm run dev:web             # Starts the local Zero-Wallet Q-Day Treasury Terminal (http://localhost:4173)
+npm run dev:web             # Starts the local web app (http://localhost:4173)
 ```
 
 ---
 
-## Target Users & Drop-In Usage
+## Integration Example
 
-- **Who integrates `mux204`:** Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries migrating from classic `G...`/`M...` omnibus accounts onto Protocol 30 `C...` smart-contract vaults without paying per-customer XLM account + trustline reserves (`100k` per-user `G...` accounts lock `>= 150k XLM`; `mux204` sub-accounts lock `0 XLM`).
-- **Why Protocol 30:** Native `CAP-0087` `ML-DSA` host verification runs inside Soroban smart accounts today, and `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing directly onto `C...` contracts.
+`mux204` is built for Stellar anchors, OTC desks, exchanges, payout apps, and DAO treasuries moving from classic `G...`/`M...` omnibus accounts to Protocol 30 Soroban contracts. `CAP-0084` `W...` StrKeys restore zero-rent deposit multiplexing on `C...` contracts, and `CAP-0087` runs `ML-DSA` signature verification natively in the host.
 
 ```js
 import {
@@ -54,15 +55,13 @@ const prepared = await prepareAndSignPqTransaction({
 });
 ```
 
-### Adopt Modularly
+### Reusable Components
 
-Every primitive in `mux204` is independently reusable across Protocol 30 teams:
-
-| Component | Standalone Capability | Target Builders |
+| Component | Capability | Primary Use |
 | --- | --- | --- |
 | [`crates/mux204-verifier`](crates/mux204-verifier) | `#![no_std]` FIPS 204 `ML-DSA` host verification, `Hybrid AND` combinator, and `CAP-0088-safe` rate-cap math | Custom Soroban wallets, multisigs, and DAO vaults |
-| [`packages/sdk`](packages/sdk) | `@mux204/sdk` two-pass enforcing simulation, `DiagnosticEvent` XDR unwrapper, `W...` StrKey + `CAP-0067`/`88` helpers, and Draft SEP-43 `submitOperations` | Anchors, indexers, and Stellar Wallets Kit integrators |
-| [`docs/adr/`](docs/adr) & [`SECURITY.md`](SECURITY.md) | 1-tx Q-Day Lockdown, `81x` hash-compressed cold recovery, `O(1)` epoch/gen wipes, and adaptive `max_ttl()` patterns | Protocol 30 security engineers and institutional auditors |
+| [`packages/sdk`](packages/sdk) | `@mux204/sdk` two-pass enforcing simulation, `DiagnosticEvent` XDR error decoder, `W...` StrKey + `CAP-0067`/`88` helpers, and Draft SEP-43 `submitOperations` | Anchors, indexers, and Stellar Wallets Kit integrations |
+| [`docs/adr/`](docs/adr) & [`SECURITY.md`](SECURITY.md) | One-way PQ-only transition, `32 B` cold-key hash commitment (`81x` smaller than `2,592 B`), `O(1)` epoch revocation, and adaptive TTL extension | Security review and protocol integration |
 
 ---
 
@@ -83,7 +82,7 @@ flowchart LR
 ```
 
 1. **Sub-Account Multiplexing (`CAP-0084` + `CAP-0067`):** External senders pay `W...` addresses (`0xB0` + 32B contract hash + 8B big-endian `mux_id` + CRC16) via standard SAC `transfer` or classic issuer `mint`. Attribution requires allowlisted SAC events and strict on-chain solvency (`sac.balance(self) - total_allocated >= amount`).
-2. **Mandatory Hybrid Authorization -> 1-Tx Q-Day Lockdown:** Vaults initialize with `Hybrid AND` (`Ed25519 + ML-DSA-65`) so neither a pre-audit PQ bug nor classical compromise alone can move funds. One monotonic call (`activate_pq_only_mode`) retires all classical Ed25519 sovereigns and operators in one transaction.
+2. **Hybrid AND → One-Way PQ-Only Transition:** Vaults initialize with `Hybrid AND` (`Ed25519 + ML-DSA-65`) so neither a pre-audit PQ bug nor classical compromise alone can move funds. One call (`activate_pq_only_mode`) permanently disables all classical Ed25519 sovereigns and operators inside `__check_auth`.
 3. **`81×` Compressed Cold Recovery (`ColdRecoveryPkHash`):** An offline `ML-DSA-87` root public key (`2,592` B) is stored on-chain solely as a `32` B SHA-256 commitment until emergency execution, cutting idle key footprint by `81×` (`2,592 B -> 32 B`). `execute_cold_recovery` increments `SignerEpoch` (`O(1)` wipe of hot keys, reconcilers, and pending upgrades).
 4. **7-Day Timelocked Upgrades & Governance:** Contract WASM upgrades require `propose_upgrade` (`604,800s` delay) before `execute_upgrade` (`#37 UpgradeTimelocked` prior to maturity) and can be permanently disabled via `freeze_upgrades`.
 5. **Two-Pass Enforcing Simulation (`@mux204/sdk`):** Pass 1 records auth entries and ledger height; Pass 2 runs `simulateTransaction(signedTx, undefined, "enforce")` through real WASM `__check_auth` ML-DSA verification before fee assembly without subtracting inclusion headroom. Draft SEP-43 `submitOperations` computes and returns `txHash` prior to broadcast so RPC timeouts never double-spend.
@@ -102,7 +101,7 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 | `2` | Hybrid `AND` (`Ed25519 + ML-DSA-65`) via `submitOperations` | Confirmed | `6,117,853` (`1.53%`) | `4,980` (`3.77%`) | `23,130` (`0.0023130`) | [`fff627c0…`](https://stellar.expert/explorer/testnet/tx/fff627c0d69fb532b5f38eab484236951539cf3ee63867ad2b4dff4927fbf4a6) |
 | `3` | Direct external `SAC.transfer(vault, ...)` bypass | Blocked | — | — | — | `Error(Contract, #4)` `DirectExternalCallForbidden` |
 | `4a` | **Classical `OperatorEd25519` Baseline** (first `OperatorSpend` write) | Confirmed | `3,476,270` (`0.87%`) | `1,976` (`1.50%`) | `888,487` (`0.0888487`) | [`a266f663…`](https://stellar.expert/explorer/testnet/tx/a266f663e995e91072e1f1708a34188358b3ec27c92c0f57100527c8657730e4) |
-| `4b` | 1-Tx Q-Day Lockdown (`activate_pq_only_mode`) | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | [`49f5e133…`](https://stellar.expert/explorer/testnet/tx/49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7) |
+| `4b` | One-way PQ-only mode (`activate_pq_only_mode`) | Confirmed | `5,719,331` (`1.43%`) | `4,308` (`3.26%`) | `16,218` (`0.0016218`) | [`49f5e133…`](https://stellar.expert/explorer/testnet/tx/49f5e133f62e4118886ce4d17f33528fd67d888d5df28ca9e9152f4738be35a7) |
 | `5` | Post-lockdown classical `OperatorEd25519` | Blocked | — | — | — | `Error(Contract, #8)` `PqOnlyModeActive` |
 | `6a` | **Post-lockdown `OperatorMlDsa44` XLM** (first `OperatorSpend` write) | Confirmed | `4,468,208` (`1.12%`) | `4,332` (`3.28%`) | `893,921` (`0.0893921`) | [`d4af2898…`](https://stellar.expert/explorer/testnet/tx/d4af289839c7262334ceba26c4825f6acac9bcf510cf31dfe38312d3c971a020) |
 | `6b` | Post-lockdown `OperatorMlDsa44` `TUSD` | Confirmed | `4,499,283` (`1.12%`) | `4,376` (`3.31%`) | `894,145` (`0.0894145`) | [`ae4cffcb…`](https://stellar.expert/explorer/testnet/tx/ae4cffcb285f68f63bc49c7302bc8962bdd776dbcdb20d012b58fc8b5c83b93a) |
@@ -122,19 +121,19 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 | [`crates/mux204-verifier`](crates/mux204-verifier) | Standalone `no_std` FIPS 204 `ML-DSA` verifier, Hybrid `AND` combinator, `CAP-0088-safe` sliding/per-ledger cap math, & context guards (`#![deny(clippy::unwrap_used)]`). |
 | [`crates/mux204`](crates/mux204) | Core Protocol 30 omnibus treasury contract (`39,753` B compiled WASM), XDR freeze snapshot & `proptest` stateful model. |
 | [`packages/sdk`](packages/sdk) | `@mux204/sdk`: two-pass enforcing simulator, `DiagnosticEvent` XDR error unwrapper, `ML-DSA` keygen/signing, `W...` CAP-0067 allowlist filters, CAP-0088 ms clock decoder, Draft SEP-43 `submitOperations`, & TypeScript definitions. |
-| [`apps/web`](apps/web) | Zero-wallet Vite SPA (`Q-Day Treasury Terminal` + 3-mode read-only Mainnet/Testnet Vault Monitor) running ephemeral in-browser `ML-DSA-44/65/87` signing against Stellar Testnet. |
+| [`apps/web`](apps/web) | Vite web app with three modes: **Live Demo** (15-step Testnet verification + Checklist view), **Personal Vault** (Varial/Freighter or LOBSTR + WebAuthn `PRF` passkey on Testnet and optional Mainnet), and **Proofs & Vault Inspector** (read-only). Automation guides live at [`apps/web/public/llms.txt`](apps/web/public/llms.txt) and [`apps/web/public/agent-guide.json`](apps/web/public/agent-guide.json). |
 
-### Read-Only Vault Monitor & Local Operator CLI
+### Web App & Local Operator CLI
 
-- **Web Monitor (`apps/web`):** Switch between `Testnet Proof (Pinned)`, `Mainnet Canary`, and `Inspect Any Vault (Mainnet / Testnet)` to query `pq_only_mode`, `signer_epoch`, on-chain WASM hash, TTL ledgers, `CAP-0088` ms clocks, solvency invariants, unallocated balances, and `W...` sub-account buckets with zero wallet extensions. Any vault view is bookmarkable via query parameters (`?mode=inspect&network=mainnet&vault=C...&mux=1042,2001`). Mainnet browser views remain strictly read-only.
+- **Web App (`apps/web`):** Switch between `Live Demo` (`?mode=demo`, `?mode=demo&view=audit`, `?mode=demo&step=S01`), `Personal Vault` (`?mode=wallet`), and `Proofs` (`?mode=proofs`, `?mode=inspect&network=mainnet&vault=C...&mux=1042,2001`). The Proofs / Vault Inspector view is read-only on Mainnet; Personal Vault supports optional Mainnet signing behind an explicit unaudited-prototype warning with keys held strictly in browser RAM.
 - **Local Operator CLI (`scripts/vault-ops.mjs`):** Run `npm run vault:ops -- --help` for role-separated encrypted keyfile operations (`status`, `w-address`, `reconcile`, `transfer-sub`, `withdraw`, `set-operator`, `extend-ttl`, `keygen-cold`, `seal`, and gated `lockdown`). Keystores live outside the repository using `scrypt` + `AES-256-GCM` (`mux204-keystore-v1`, POSIX mode `0600`), read-only commands require zero passphrase, and secret buffers are zeroized in memory before exit.
-- **4-Tier Production Key Isolation & Stateless Gas Relayer (`examples/gas-relayer/`):** Separate the outer Ed25519 gas float (optional Cloudflare Worker relayer that rejects `SOURCE_ACCOUNT` Soroban auth, non-allowlisted contracts, FeeBumps, and fees above cap), daily capped `OperatorMlDsa44` keystore, `Hybrid AND` sovereign keystore (or hardware Ed25519 pubkey via `--external-ed25519-pubkey`), and air-gapped `ML-DSA-87` cold recovery root (`npm run vault:ops -- keygen-cold`, passing only the 32-byte SHA-256 commitment via `--cold-recovery-hash`). Run `npm run test:ops` to execute the keystore and relayer security test suite.
+- **4-Tier Production Key Isolation & Stateless Fee Relayer (`examples/gas-relayer/`):** Separate the outer Ed25519 XLM fee float (optional Cloudflare Worker relayer that rejects `SOURCE_ACCOUNT` Soroban auth, non-allowlisted contracts, FeeBumps, and fees above cap), daily capped `OperatorMlDsa44` keystore, `Hybrid AND` sovereign keystore (or hardware Ed25519 pubkey via `--external-ed25519-pubkey`), and air-gapped `ML-DSA-87` cold recovery root (`npm run vault:ops -- keygen-cold`, passing only the 32-byte SHA-256 commitment via `--cold-recovery-hash`). Run `npm run test:ops` to execute the keystore and relayer security test suite.
 
 ---
 
 ## Threat Model & Protocol 30 Boundary
 
-- **Outer Fee-Payer Boundary:** Stellar Layer-1 transaction envelopes and fee-payer accounts remain classical Ed25519 under Protocol 30. **A compromised Ed25519 fee-payer/relayer can spend only its small XLM gas float or temporarily delay relaying (bypassed by submitting through any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`) — it cannot forge `mux204`'s FIPS 204 `ML-DSA` `__check_auth` signature or move treasury principal.**
+- **Outer Fee-Payer Boundary:** Stellar Layer-1 transaction envelopes and fee-payer accounts remain classical Ed25519 under Protocol 30. **A compromised Ed25519 fee-payer/relayer can spend only its small XLM fee float or temporarily delay relaying (bypassed by submitting through any permissionless fee-payer, since `ADDRESS_V2` auth binds to `mux204`, not the outer `sourceAccount`) — it cannot forge `mux204`'s FIPS 204 `ML-DSA` `__check_auth` signature or move treasury principal.**
 - **Self-Contract Auth Only (`#4 DirectExternalCallForbidden`):** `__check_auth` restricts invocations strictly to `mux204`'s own contract address, blocking direct external `SAC.transfer(vault, ...)` or sub-contract calls that bypass sub-account accounting.
 - **Fail-Closed CAP-0067 & Regulated Assets:** Passive deposit attribution rejects unallowlisted SAC contracts (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing `txHash`/`eventId`, and out-of-range mux IDs, while `reconcile_clawback` settles regulated-asset issuer clawbacks bounded by actual pool deficit (`total_allocated - sac.balance`).
 - **Prototype Status:** `mux204` targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has **not** undergone a third-party external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model and vulnerability disclosure process.

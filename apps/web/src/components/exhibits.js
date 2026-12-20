@@ -5,8 +5,7 @@ import { computeBaselineDelta } from "../lib/mission-steps.js";
 import { renderSplitDiffBoxHtml } from "./diff-box.js";
 
 /**
- * Formats signature hex into a museum-grade Sapphire-Caseback matrix with
- * 16-byte row offsets (0000:, 0010:, ...).
+ * Formats signature hex with 16-byte row offsets (0000:, 0010:, ...).
  */
 function formatHexMatrix(hex) {
   const clean = String(hex ?? "").replace(/[^0-9a-f]/gi, "");
@@ -42,9 +41,9 @@ function renderWitnessLatticeSvg(seedHex) {
 }
 
 /**
- * Exhibit A — Machined Titanium / Porcelain CAP-0084 W... Address Keycard.
+ * CAP-0084 W... address anatomy card.
  */
-export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 · STRKEY 0xB0", copyId = "" } = {}) {
+export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Address (0xB0)", copyId = "" } = {}) {
   try {
     const dec = decodeMuxedContractAddress(wAddress);
     const segVer = wAddress.slice(0, 2);
@@ -53,7 +52,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 · STRKE
     const segCrc = wAddress.slice(66);
 
     return `
-      <figure class="artifact-keycard" aria-label="CAP-0084 Virtual Vault Keycard">
+      <figure class="artifact-keycard" aria-label="CAP-0084 W... address structure">
         <div class="keycard-top">
           <span class="placard-label">${escapeHtml(label)}</span>
           <div class="keycard-top-right">
@@ -78,19 +77,19 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 · STRKE
 
         <dl class="keycard-caliper-grid">
           <div class="caliper-cell caliper-ver">
-            <dt>Version · 1 B</dt>
+            <dt>Version (1 B)</dt>
             <dd class="num">0x${dec.versionByte.toString(16).toUpperCase()} (${escapeHtml(dec.versionPrefix)}…)</dd>
           </div>
           <div class="caliper-cell caliper-contract">
-            <dt>Vault Hash · 32 B</dt>
+            <dt>Contract hash (32 B)</dt>
             <dd class="num" title="${escapeHtml(dec.contractId)}">${escapeHtml(shortStr(dec.contractId, 6, 6))}</dd>
           </div>
           <div class="caliper-cell caliper-mux">
-            <dt>mux_id · 8 B</dt>
+            <dt>mux_id (8 B)</dt>
             <dd class="num">#${escapeHtml(dec.muxId.toString())}</dd>
           </div>
           <div class="caliper-cell caliper-crc">
-            <dt>CRC16 · 2 B</dt>
+            <dt>CRC16 (2 B)</dt>
             <dd class="num">0x${escapeHtml(dec.crc16Hex.toUpperCase())}</dd>
           </div>
         </dl>
@@ -106,7 +105,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 · STRKE
 }
 
 /**
- * Exhibit B — Chronograph Solvency Precision Dial.
+ * Vault solvency ring comparing SAC balances to total allocated sub-accounts.
  */
 export function renderSolvencyDialHtml(state, { hasSession = false } = {}) {
   const xlmSac = state?.sacXlm ?? 0n;
@@ -180,16 +179,16 @@ export function renderSolvencyDialHtml(state, { hasSession = false } = {}) {
 }
 
 /**
- * Exhibit C — Rotary Monotonic Q-Day Hardware Vault Seal.
+ * Auth mode indicator (Hybrid AND vs. post-quantum-only mode).
  */
 export function renderVaultSealHtml({ pqOnlyMode = false, epoch = 0 } = {}) {
   const posture = pqOnlyMode ? "pq-only" : "hybrid";
   const title = pqOnlyMode
-    ? "Post-Quantum Only — Classical Keys Sealed"
-    : "Hybrid Dual-Key Armed (Ed25519 + ML-DSA-65)";
+    ? "Post-Quantum Only (Ed25519 Disabled)"
+    : "Hybrid AND (Ed25519 + ML-DSA-65)";
   const copy = pqOnlyMode
-    ? "Classical Ed25519 keys are irreversibly disabled inside __check_auth. Only FIPS 204 ML-DSA verifies."
-    : "Both classical Ed25519 and post-quantum ML-DSA-65 signatures are required until Q-Day Lockdown seals Ed25519.";
+    ? "Classical Ed25519 signers are permanently disabled inside __check_auth. Only FIPS 204 ML-DSA verifies."
+    : "Both classical Ed25519 and ML-DSA-65 signatures are required until activate_pq_only_mode() disables classical signers.";
 
   return `
     <div class="artifact-lockdown" data-posture="${posture}">
@@ -201,7 +200,7 @@ export function renderVaultSealHtml({ pqOnlyMode = false, epoch = 0 } = {}) {
           <circle cx="48" cy="48" r="6" class="seal-pin" />
         </svg>
         <div class="seal-readout">
-          <span class="placard-label">MONOTONIC AUTH POSTURE · EPOCH ${escapeHtml(epoch)}</span>
+          <span class="placard-label">Vault Auth Mode (Epoch ${escapeHtml(epoch)})</span>
           <strong class="seal-state-title">${escapeHtml(title)}</strong>
           <p class="seal-state-copy">${escapeHtml(copy)}</p>
         </div>
@@ -211,7 +210,7 @@ export function renderVaultSealHtml({ pqOnlyMode = false, epoch = 0 } = {}) {
 }
 
 /**
- * Exhibit D — Engraved FIPS 204 Cryptographic Witness Block + Sapphire-Caseback Hex Drawer.
+ * FIPS 204 ML-DSA signature summary and expandable hex matrix.
  */
 export function renderWitnessMonolithHtml(result, { fallbackLabel = "FIPS 204 ML-DSA-65" } = {}) {
   const sig = result?.sigCapture ?? null;
@@ -227,13 +226,13 @@ export function renderWitnessMonolithHtml(result, { fallbackLabel = "FIPS 204 ML
     ? `
       <details class="witness-drawer">
         <summary class="witness-summary">
-          <span>Inspect ${escapeHtml(sigBytesText)} FIPS 204 Witness Hex (signed in ${escapeHtml(signMsText)})</span>
+          <span>View ${escapeHtml(sigBytesText)} ML-DSA Signature Hex (signed in ${escapeHtml(signMsText)})</span>
           <span class="placard-label witness-toggle-label"></span>
         </summary>
         <div class="witness-hex-well">
           <div class="witness-meta-line num">
             <span>Domain: <code>${escapeHtml(contextText)}</code></span>
-            <span>PK: ${formatInt(sig.pkBytes)} B • Sig: ${formatInt(sig.sigBytes)} B</span>
+            <span>Public key: ${formatInt(sig.pkBytes)} B, Signature: ${formatInt(sig.sigBytes)} B</span>
             <span>SHA-256: <code>${escapeHtml(shortStr(sig.payloadHex, 10, 10))}</code></span>
           </div>
           <pre class="diff-code hex-matrix">${escapeHtml(formatHexMatrix(sig.sigHex))}</pre>
@@ -242,22 +241,22 @@ export function renderWitnessMonolithHtml(result, { fallbackLabel = "FIPS 204 ML
     `
     : `
       <div class="witness-idle-row">
-        <span class="placard-label">Execute this exhibit to sign a real FIPS 204 witness in browser RAM.</span>
+        <span class="placard-label">Run this step to generate and verify an ML-DSA signature in browser RAM.</span>
       </div>
     `;
 
   return `
     <div class="artifact-witness">
       <dl class="witness-metrics">
-        <div><dt>SIGNATURE SIZE</dt><dd class="num">${escapeHtml(sigBytesText)}</dd></div>
-        <div><dt>RAM SIGN TIME</dt><dd class="num">${escapeHtml(signMsText)}</dd></div>
-        <div><dt>FULL-TX CPU</dt><dd class="num">${escapeHtml(cpuPctText)}</dd></div>
-        <div><dt>FEE CHARGED</dt><dd class="num">${escapeHtml(feeXlmText)}</dd></div>
+        <div><dt>Signature size</dt><dd class="num">${escapeHtml(sigBytesText)}</dd></div>
+        <div><dt>RAM sign time</dt><dd class="num">${escapeHtml(signMsText)}</dd></div>
+        <div><dt>Full-tx CPU</dt><dd class="num">${escapeHtml(cpuPctText)}</dd></div>
+        <div><dt>Fee charged</dt><dd class="num">${escapeHtml(feeXlmText)}</dd></div>
       </dl>
 
       <div class="witness-stamp-bar">
         ${renderWitnessLatticeSvg(seedHex)}
-        <span class="placard-label">${escapeHtml(schemeText)} · CAP-0087 NATIVE VERIFIER</span>
+        <span class="placard-label">${escapeHtml(schemeText)} via CAP-0087 host verifier</span>
       </div>
 
       ${drawerHtml}
@@ -266,20 +265,20 @@ export function renderWitnessMonolithHtml(result, { fallbackLabel = "FIPS 204 ML
 }
 
 /**
- * Exhibit E — Dieter Rams / Braun 81x Architectural Scale Monograph.
+ * On-chain cold key storage comparison (2,592 B public key vs. 32 B SHA-256 hash).
  */
 export function renderScale81xHtml({ epoch = 0, wipedPendingUpgrade = false } = {}) {
   const isRecovered = Number(epoch) >= 1;
   return `
-    <figure class="artifact-scale" aria-label="81x on-chain cold key storage compression diagram" data-epoch="${escapeHtml(epoch)}">
+    <figure class="artifact-scale" aria-label="81x on-chain cold key storage reduction diagram" data-epoch="${escapeHtml(epoch)}">
       <div class="scale-header">
         <div>
-          <span class="placard-label">COLD RECOVERY STORAGE FOOTPRINT · ML-DSA-87</span>
+          <span class="placard-label">On-Chain Cold Key Storage (ML-DSA-87)</span>
           <div class="scale-headline">2,592 B Off-Chain Key → 32 B On-Chain Hash</div>
         </div>
         <div class="scale-ratio-callout">
           <span class="scale-ratio-num num">81×</span>
-          <span class="placard-label">SMALLER</span>
+          <span class="placard-label">storage reduction</span>
         </div>
       </div>
 
@@ -329,7 +328,7 @@ export function renderScale81xHtml({ epoch = 0, wipedPendingUpgrade = false } = 
 }
 
 /**
- * Genesis Blueprint Artifact (S01) — displays pinned 39,753 B WASM verification.
+ * Pinned 39,753 B WASM verification card (S01).
  */
 export function renderGenesisArtifactHtml(session) {
   const verified = session?.state?.matchesPinnedWasm === true;
@@ -337,17 +336,17 @@ export function renderGenesisArtifactHtml(session) {
     <div class="artifact-well">
       <dl class="specimen-strip">
         <div>
-          <dt class="placard-label">OPTIMIZED WASM</dt>
+          <dt class="placard-label">Compiled WASM</dt>
           <dd class="specimen-big num">${formatInt(PINNED_WASM_BYTES)} B</dd>
           <span class="specimen-sub num">30.3% of 131,072 B cap</span>
         </div>
         <div>
-          <dt class="placard-label">PINNED SHA-256</dt>
+          <dt class="placard-label">Pinned SHA-256</dt>
           <dd class="specimen-big num">${verified ? "✓ MATCH" : escapeHtml(shortStr(PINNED_WASM_SHA256, 8, 6))}</dd>
           <span class="specimen-sub num">${escapeHtml(shortStr(PINNED_WASM_SHA256, 10, 8))}</span>
         </div>
         <div>
-          <dt class="placard-label">VAULT ID</dt>
+          <dt class="placard-label">Vault Contract</dt>
           <dd class="specimen-big num">${session ? escapeHtml(shortStr(session.vaultContractId, 6, 6)) : "Pending"}</dd>
           <span class="specimen-sub num">${session ? "Epoch " + session.state?.signerEpoch : "WebCrypto RAM Keys"}</span>
         </div>
@@ -357,7 +356,7 @@ export function renderGenesisArtifactHtml(session) {
 }
 
 /**
- * Live Classical Ed25519 vs Post-Quantum ML-DSA-44 Cost Caliper (S04 / S10).
+ * Live comparison of classical Ed25519 (S04) vs. ML-DSA-44 (S10) costs.
  */
 export function renderCostCaliperHtml(baselineRes, pqRes) {
   const delta = computeBaselineDelta(baselineRes, pqRes);
@@ -388,27 +387,28 @@ export function renderCostCaliperHtml(baselineRes, pqRes) {
         delta
           ? `
             <div class="delta-callout num">
-              <strong>Live Measured Delta (PQ vs. Classical):</strong>
+              <strong>Measured Delta (ML-DSA-44 vs. Ed25519):</strong>
               <span>${delta.cpuDelta >= 0 ? "+" : ""}${formatInt(delta.cpuDelta)} CPU (${formatPct(Math.abs(delta.cpuDelta), MAX_TX_CPU)} of 400M)</span>
               ${delta.bytesDelta != null ? `<span>• ${delta.bytesDelta >= 0 ? "+" : ""}${formatInt(delta.bytesDelta)} B</span>` : ""}
               <span>• ${delta.feeStroopsDelta >= 0 ? "+" : ""}${formatStroops(BigInt(delta.feeStroopsDelta))} XLM</span>
             </div>
           `
-          : `<p class="diff-caption">First-write persistent OperatorSpend allocations explain total fee (~0.089 XLM); steady-state updates run ~0.002 XLM.</p>`
+          : ""
       }
+      <p class="diff-caption">First-write persistent <code>OperatorSpend</code> ledger rent accounts for the ~0.089 XLM total fee on both S04 and S10; steady-state payouts without new ledger entries cost ~0.0016–0.0023 XLM.</p>
     </div>
   `;
 }
 
 /**
- * Spend-Cap Stop Gauge (S11).
+ * Per-transaction operator spend limit gauge (S11).
  */
 export function renderCapStopGaugeHtml(blockedResult) {
   return `
     <div class="artifact-well">
       <div class="cap-gauge-header">
-        <span class="placard-label">PER-TX SPEND POLICY · XLM OPERATOR CAP</span>
-        <span class="num">${blockedResult ? "✕ 6.0000001 XLM STOPPED" : "Cap: 6.0000000 XLM"}</span>
+        <span class="placard-label">Per-Tx Operator Limit (XLM)</span>
+        <span class="num">${blockedResult ? "Rejected: 6.0000001 XLM" : "Limit: 6.0000000 XLM"}</span>
       </div>
       <svg class="cap-gauge-svg" viewBox="0 0 600 44" aria-hidden="true">
         <rect x="0" y="18" width="520" height="8" rx="4" class="cap-track-ok" />
@@ -417,14 +417,14 @@ export function renderCapStopGaugeHtml(blockedResult) {
         <circle cx="${blockedResult ? 528 : 420}" cy="22" r="7" class="${blockedResult ? "cap-marker-stop" : "cap-marker-ok"}" />
       </svg>
       <div class="scale-axis-labels num">
-        <span>0.0 XLM</span><span>Authorized ≤ 6.0000000 XLM</span><span>+1 stroop → #13</span>
+        <span>0.0 XLM</span><span>Allowed ≤ 6.0000000 XLM</span><span>+1 stroop → #13</span>
       </div>
     </div>
   `;
 }
 
 /**
- * Horological 7-Day Timelock Chronometer (S12).
+ * 7-day SEP-0049 upgrade timelock indicator (S12).
  */
 export function renderTimelockDialHtml(result) {
   const proposed = Boolean(result?.txHash);
@@ -440,9 +440,9 @@ export function renderTimelockDialHtml(result) {
           <circle cx="48" cy="48" r="4" class="seal-pin" />
         </svg>
         <div class="seal-readout">
-          <span class="placard-label">GOVERNANCE TIMELOCK · 604,800 SECONDS</span>
-          <strong class="seal-state-title">${proposed ? "Upgrade Proposed — 168h 00m Delay Locked" : "7-Day Mandatory Upgrade Notice Window"}</strong>
-          <p class="seal-state-copy">Immediate execution cannot bypass the waiting window; Exhibit 14 Cold Recovery also wipes any pending upgrade in O(1).</p>
+          <span class="placard-label">Upgrade Timelock (604,800 s)</span>
+          <strong class="seal-state-title">${proposed ? "Upgrade proposed (168h delay active)" : "7-day mandatory upgrade waiting period"}</strong>
+          <p class="seal-state-copy">Immediate execution cannot bypass the waiting window; Step 14 cold recovery also clears any pending upgrade in O(1).</p>
         </div>
       </div>
     </div>
@@ -450,7 +450,7 @@ export function renderTimelockDialHtml(result) {
 }
 
 /**
- * Regulated Asset Clawback 3-Stage Equilibrium Timeline (S13).
+ * Regulated-asset issuer clawback timeline (S13).
  */
 export function renderClawbackTimelineHtml(result) {
   if (!result) {
@@ -460,19 +460,19 @@ export function renderClawbackTimelineHtml(result) {
     <div class="artifact-well">
       <ol class="clawback-timeline">
         <li class="clawback-stage">
-          <span class="placard-label">1. BEFORE</span>
+          <span class="placard-label">1. Before</span>
           <strong class="num">Δ 0.0000000 TUSD</strong>
-          <span class="diff-caption">1:1 exact collateral</span>
+          <span class="diff-caption">1:1 exact backing</span>
         </li>
         <li class="clawback-stage clawback-stage-deficit">
-          <span class="placard-label">2. ISSUER CLAWBACK</span>
+          <span class="placard-label">2. Issuer Clawback</span>
           <strong class="num">Δ ${escapeHtml(formatStroops(result.deficitDelta ?? -50_000_000n))} TUSD</strong>
-          <span class="diff-caption">Real Testnet burn detected</span>
+          <span class="diff-caption">Issuer clawback deficit detected</span>
         </li>
         <li class="clawback-stage clawback-stage-restored">
-          <span class="placard-label">3. RECONCILED</span>
+          <span class="placard-label">3. Reconciled</span>
           <strong class="num">Δ ${escapeHtml(formatStroops(result.finalDelta ?? 0n))} TUSD ✓</strong>
-          <span class="diff-caption">Pool solvency restored</span>
+          <span class="diff-caption">Pool balance restored</span>
         </li>
       </ol>
     </div>
@@ -480,7 +480,7 @@ export function renderClawbackTimelineHtml(result) {
 }
 
 /**
- * Spoof Filter Packet-Gate Diagram (S03).
+ * CAP-0067 allowlist rejection diagram (S03).
  */
 export function renderSpoofGateHtml(spoofResult) {
   const tested = Boolean(spoofResult);
@@ -488,15 +488,15 @@ export function renderSpoofGateHtml(spoofResult) {
     <div class="artifact-well">
       <div class="spoof-gate" data-tested="${String(tested)}">
         <div class="spoof-packet">
-          <span class="placard-label">FORGED SAC EVENT</span>
+          <span class="placard-label">Untrusted Contract Event</span>
           <code class="num">${escapeHtml(tested ? shortStr(spoofResult.fakeSacId, 10, 8) : "Untrusted C...5A5A")}</code>
         </div>
         <div class="spoof-barrier" aria-hidden="true">
           <span class="diff-lens-node">${tested ? "✕" : "│"}</span>
         </div>
         <div class="spoof-outcome">
-          <span class="placard-label">CAP-0067 ALLOWLIST GATE</span>
-          <code class="num">${tested ? `accepted: false (${escapeHtml(spoofResult.reason)})` : "Fail-closed allowlist ready"}</code>
+          <span class="placard-label">CAP-0067 Allowlist Check</span>
+          <code class="num">${tested ? `accepted: false (${escapeHtml(spoofResult.reason)})` : "Not tested yet"}</code>
         </div>
       </div>
     </div>
@@ -504,7 +504,7 @@ export function renderSpoofGateHtml(spoofResult) {
 }
 
 /**
- * Dispatches the right bespoke exhibit artifact for a given step.
+ * Dispatches the step diagram or interactive panel for a given step.
  */
 export function renderExhibitArtifactHtml(step, { session, stepResults }) {
   const st = session?.state ?? null;
@@ -517,7 +517,7 @@ export function renderExhibitArtifactHtml(step, { session, stepResults }) {
       return `
         <div class="exhibit-stack">
           ${renderTitaniumKeycardHtml(session ? session.w1042 : "WBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEAAAAAAAAAAECKWYY", {
-            label: session ? "LIVE EPHEMERAL VAULT · CAP-0084 mux_id = 1042" : "PINNED REFERENCE · CAP-0084 mux_id = 1042",
+            label: session ? "Session Vault (CAP-0084 mux_id = 1042)" : "Pinned Reference (CAP-0084 mux_id = 1042)",
             copyId: "btn-copy-plinth-w",
           })}
           ${renderSolvencyDialHtml(st, { hasSession: Boolean(session) })}
@@ -540,7 +540,7 @@ export function renderExhibitArtifactHtml(step, { session, stepResults }) {
               ? renderSplitDiffBoxHtml(res.diffData)
               : renderSplitDiffBoxHtml({
                   title: step.title,
-                  rawHostError: "HostError: Error(Auth, InvalidAction) [awaiting live attack execution]",
+                  rawHostError: "HostError: Error(Auth, InvalidAction)",
                   contractErrorCode: step.expectedErrorCode,
                   contractErrorName: step.expectedErrorName,
                   diagnosticEventsCount: 0,

@@ -1279,6 +1279,7 @@ async function assertActiveWalletConsistency(adapter, { checkAddress = true } = 
       walletState.snapshotError = null;
       walletState.pendingDeposits = [];
       walletState.depositsScanned = false;
+      walletState.coldHashDraft = "";
       syncSavedPrfCred();
       refreshWalletVaultSnapshot().catch(() => {});
       throw new Error(
@@ -1346,18 +1347,31 @@ async function handleWalletUnlockPrf(mode = "auto") {
     let prfBytes = null;
     try {
       await assertActiveWalletConsistency(adapter);
+      if (walletState.snapshotLoading || walletState.snapshotError) {
+        throw new Error(
+          "Wait for live vault status check to finish (click Refresh if RPC failed) before unlocking with Passkey.",
+        );
+      }
       if (typeof adapter.deriveSuiteWithPrf !== "function") {
         throw new Error(`${adapter.name} does not support WebAuthn PRF dual-factor unlock.`);
+      }
+      const vaultExists = Boolean(walletState.snapshot?.wasmHashHex);
+      if (mode === "register" && vaultExists) {
+        throw new Error(
+          "Vault is already deployed on-chain — unlock with your existing passkey instead of creating a new one.",
+        );
       }
       const networkPassphrase = getNetworkPassphrase(walletState.network);
       const networkTag = getWalletNetworkTag();
       const shouldRegister =
-        mode === "register" || (mode === "auto" && !walletState.savedPrfCredId);
+        !vaultExists &&
+        (mode === "register" || (mode === "auto" && !walletState.savedPrfCredId));
       const prfRes = shouldRegister
         ? await registerPrfPasskey({
             walletAddress: walletState.walletAddress,
             networkTag,
             vaultSlot: walletState.vaultSlot,
+            excludeCredentialIds: walletState.savedPrfCredId ? [walletState.savedPrfCredId] : [],
           })
         : await unlockWithPrfPasskey({
             walletAddress: walletState.walletAddress,
@@ -1479,6 +1493,7 @@ function renderWalletTab() {
     walletState.depositsScanned = false;
     walletState.snapshot = null;
     walletState.snapshotError = null;
+    walletState.coldHashDraft = "";
     syncSavedPrfCred();
     const adapter = getWalletAdapter(walletState.adapterId);
     if (adapter && walletState.walletAddress) {
@@ -1498,6 +1513,7 @@ function renderWalletTab() {
     walletState.depositsScanned = false;
     walletState.snapshot = null;
     walletState.snapshotError = null;
+    walletState.coldHashDraft = "";
     if (walletState.walletAddress) {
       await refreshWalletVaultSnapshot();
     } else {
@@ -1668,6 +1684,10 @@ function renderWalletTab() {
         network: walletState.network,
       });
       walletState.depositsScanned = true;
+      if (walletState.pendingDeposits?.truncated) {
+        walletState.notice =
+          "Deposit scan hit the RPC page cap before latest ledger — refresh or use CLI with --start-ledger if a recent deposit is missing.";
+      }
     });
   });
 

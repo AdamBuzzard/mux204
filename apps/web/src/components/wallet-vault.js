@@ -161,6 +161,7 @@ export function renderWalletVaultHtml(w) {
   const vaultExists = Boolean(w.snapshot?.wasmHashHex);
   const wasmMismatch = vaultExists && w.snapshot.matchesPinnedWasm !== true;
   const unlockBlocked = signingBlocked || (vaultExists && wasmMismatch);
+  const prfBlocked = unlockBlocked || w.snapshotLoading || Boolean(w.snapshotError);
 
   const unlockCard = !w.suite
     ? `
@@ -207,26 +208,41 @@ export function renderWalletVaultHtml(w) {
         }
         <div class="btn-cluster">
           ${
-            w.savedPrfCredId
+            vaultExists
               ? `
-                <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${unlockBlocked ? "disabled" : ""}>
-                  ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock with Passkey (Zero Passphrase)"}
+                <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${prfBlocked ? "disabled" : ""}>
+                  ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock with Existing Passkey (Zero Passphrase)"}
                 </button>
-                <button id="btn-wallet-register-prf" type="button" class="btn btn-secondary" ${unlockBlocked ? "disabled" : ""}>
-                  Create New Passkey
-                </button>
-                <button id="btn-wallet-clear-prf" type="button" class="btn btn-secondary" ${w.busy ? "disabled" : ""}>
-                  Forget Saved Passkey ID
-                </button>
+                ${
+                  w.savedPrfCredId
+                    ? `
+                      <button id="btn-wallet-clear-prf" type="button" class="btn btn-secondary" ${w.busy ? "disabled" : ""}>
+                        Forget Saved Passkey ID
+                      </button>
+                    `
+                    : ""
+                }
               `
-              : `
-                <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${unlockBlocked ? "disabled" : ""}>
-                  ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock / Create Passkey (Zero Passphrase)"}
-                </button>
-                <button id="btn-wallet-use-existing-prf" type="button" class="btn btn-secondary" ${unlockBlocked ? "disabled" : ""}>
-                  Use Existing Passkey
-                </button>
-              `
+              : w.savedPrfCredId
+                ? `
+                  <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${prfBlocked ? "disabled" : ""}>
+                    ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock with Passkey (Zero Passphrase)"}
+                  </button>
+                  <button id="btn-wallet-register-prf" type="button" class="btn btn-secondary" ${prfBlocked ? "disabled" : ""}>
+                    Create New Passkey
+                  </button>
+                  <button id="btn-wallet-clear-prf" type="button" class="btn btn-secondary" ${w.busy ? "disabled" : ""}>
+                    Forget Saved Passkey ID
+                  </button>
+                `
+                : `
+                  <button id="btn-wallet-unlock-prf" type="button" class="btn btn-primary" ${prfBlocked ? "disabled" : ""}>
+                    ${w.busy === "wallet-unlock-prf" ? "Waiting for Passkey…" : "Unlock / Create Passkey (Zero Passphrase)"}
+                  </button>
+                  <button id="btn-wallet-use-existing-prf" type="button" class="btn btn-secondary" ${prfBlocked ? "disabled" : ""}>
+                    Use Existing Passkey
+                  </button>
+                `
           }
         </div>
         <details class="witness-details" id="wallet-passphrase-fallback" ${w.passphraseFallbackOpen ? "open" : ""}>
@@ -380,7 +396,8 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
             ? `
               <div class="callout" role="note">
                 <strong>Hot-Derived Cold Recovery Notice:</strong> Leaving External Cold Hash blank
-                derives your <code>ML-DSA-87</code> recovery root from the same wallet + PQ Passphrase.
+                derives your <code>ML-DSA-87</code> recovery root from the same wallet + Passkey PRF
+                (or PQ Passphrase).
                 For higher-value Mainnet vaults, generate an offline air-gapped root with
                 <code>npm run vault:ops -- keygen-cold</code> and paste its 64-hex hash before deploying.
               </div>

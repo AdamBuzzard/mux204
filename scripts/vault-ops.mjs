@@ -1391,22 +1391,27 @@ async function handleReconcile(opts, vaultSecrets, secretTracker) {
         : latestLedger - Math.max(1, Math.floor(opts.lookbackLedgers));
     const clampedStart = Math.max(oldestLedger, Math.min(requestedStart, latestLedger));
 
-    const hasMoreEventPages = (res, prevCursor, fallbackLatestLedger) => {
+    const hasMoreEventPages = (res, seenCursors, fallbackLatestLedger) => {
       const nextCursor = res?.cursor;
-      if (!nextCursor || nextCursor === prevCursor) return false;
+      if (!nextCursor || seenCursors.has(nextCursor)) return false;
       const pageEvents = res?.events ?? [];
       if (pageEvents.length >= 100) return true;
       if (/^\d+-/.test(String(nextCursor))) {
         const cursorLedger = BigInt(String(nextCursor).split("-")[0]) >> 32n;
-        const targetLatest = BigInt(res?.latestLedger ?? fallbackLatestLedger ?? 0);
-        return cursorLedger < targetLatest;
+        const rawLatest = res?.latestLedger ?? fallbackLatestLedger;
+        const numLatest = Number(rawLatest);
+        const targetLatest = Number.isSafeInteger(numLatest) && numLatest > 0 ? BigInt(numLatest) : 0n;
+        return targetLatest > 0n && cursorLedger < targetLatest;
       }
       return false;
     };
 
     const rawEvents = [];
+    const seenCursors = new Set();
     let cursor = null;
-    for (let page = 0; page < 20; page++) {
+    let truncated = false;
+    const MAX_PAGES = 50;
+    for (let page = 0; page < MAX_PAGES; page++) {
       const req = {
         filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
         limit: 100,
@@ -1415,15 +1420,31 @@ async function handleReconcile(opts, vaultSecrets, secretTracker) {
       const eventsRes = await server.getEvents(req);
       const pageEvents = eventsRes.events ?? [];
       rawEvents.push(...pageEvents);
-      if (!hasMoreEventPages(eventsRes, cursor, latestLedger)) break;
+      if (!hasMoreEventPages(eventsRes, seenCursors, latestLedger)) {
+        truncated = false;
+        break;
+      }
+      seenCursors.add(eventsRes.cursor);
       cursor = eventsRes.cursor;
+      if (page === MAX_PAGES - 1) {
+        truncated = true;
+      }
+    }
+    if (truncated) {
+      process.stderr.write(
+        "Warning: event scan hit 50-page cap before latestLedger; pass --start-ledger closer to deposit ledger.\n",
+      );
     }
     const parsed = await parseCap67DepositEvents(rawEvents, {
       vaultContractId: vaultId,
       allowedSacIds,
     });
 
+    const seenRefs = new Set();
     for (const evt of parsed) {
+      const refHashHex = bytesToHex(evt.refHash);
+      if (seenRefs.has(refHashHex)) continue;
+      seenRefs.add(refHashHex);
       const already = Boolean(
         await queryReadOnly(
           server,

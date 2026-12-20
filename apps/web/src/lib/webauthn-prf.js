@@ -29,7 +29,7 @@ export function isWebAuthnSupported() {
 
 export function isIpLiteralHost(hostname) {
   const host = String(hostname || "").trim();
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^\[.*\]$/.test(host);
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || /^\[.*\]$/.test(host) || host.includes(":");
 }
 
 export function getWebAuthnRpId() {
@@ -96,6 +96,26 @@ export async function buildPrfSalt32({ networkTag, walletAddress, vaultSlot }) {
   return sha256Bytes(`mux204:v1:webauthn-prf|${networkTag}|${walletAddress}|${vaultSlot}`);
 }
 
+function extractAndZeroPrf32(raw) {
+  let srcView = null;
+  if (raw instanceof ArrayBuffer) {
+    if (raw.byteLength !== 32) return null;
+    srcView = new Uint8Array(raw);
+  } else if (ArrayBuffer.isView(raw)) {
+    if (raw.byteLength !== 32) return null;
+    srcView = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  } else {
+    return null;
+  }
+  try {
+    const copy = new Uint8Array(32);
+    copy.set(srcView);
+    return copy;
+  } finally {
+    srcView.fill(0);
+  }
+}
+
 export async function unlockWithPrfPasskey({
   walletAddress,
   networkTag,
@@ -111,14 +131,26 @@ export async function unlockWithPrfPasskey({
   const salt32 = await buildPrfSalt32({ networkTag, walletAddress, vaultSlot });
   const challenge = crypto.getRandomValues(new Uint8Array(32));
 
+  let allowCredentials;
+  if (credentialIdB64u) {
+    try {
+      const credBytes = base64UrlToBytes(credentialIdB64u);
+      if (credBytes.length > 0) {
+        allowCredentials = [{ id: credBytes, type: "public-key" }];
+      } else {
+        clearSavedPrfCredentialId(networkTag, walletAddress);
+      }
+    } catch {
+      clearSavedPrfCredentialId(networkTag, walletAddress);
+    }
+  }
+
   const publicKey = {
     rpId,
     challenge,
     userVerification: "required",
     timeout: WEBAUTHN_TIMEOUT_MS,
-    ...(credentialIdB64u
-      ? { allowCredentials: [{ id: base64UrlToBytes(credentialIdB64u), type: "public-key" }] }
-      : {}),
+    ...(allowCredentials ? { allowCredentials } : {}),
     extensions: {
       prf: {
         eval: { first: salt32 },
@@ -142,12 +174,12 @@ export async function unlockWithPrfPasskey({
   }
 
   const first = cred.getClientExtensionResults?.()?.prf?.results?.first;
-  if (!(first instanceof ArrayBuffer) || first.byteLength !== 32) {
+  const prfOutputBytes = extractAndZeroPrf32(first);
+  if (!prfOutputBytes) {
     throw prfError(
       "This passkey or browser did not return a 32-byte WebAuthn PRF secret. Try a Phone QR passkey / YubiKey 5, or use the Passphrase fallback below.",
     );
   }
-  const prfOutputBytes = new Uint8Array(first.slice(0));
   if (isAllZero(prfOutputBytes)) {
     prfOutputBytes.fill(0);
     throw prfError("Passkey returned an all-zero PRF output; aborting fail-closed.");
@@ -158,7 +190,12 @@ export async function unlockWithPrfPasskey({
   return { credentialIdB64u: returnedCredId, prfOutputBytes };
 }
 
-export async function registerPrfPasskey({ walletAddress, networkTag, vaultSlot }) {
+export async function registerPrfPasskey({
+  walletAddress,
+  networkTag,
+  vaultSlot,
+  excludeCredentialIds = [],
+}) {
   if (!isWebAuthnSupported()) {
     throw prfError(
       "WebAuthn Passkeys are unavailable in this browser. Try a modern Chromium/Safari browser or use the Passphrase fallback below.",
@@ -166,9 +203,23 @@ export async function registerPrfPasskey({ walletAddress, networkTag, vaultSlot 
   }
   const rpId = getWebAuthnRpId();
   const salt32 = await buildPrfSalt32({ networkTag, walletAddress, vaultSlot });
-  const userId32 = await sha256Bytes(`mux204:v1:webauthn-user|${networkTag}|${walletAddress}`);
+  // Fresh random user.id guarantees CTAP2.1 §6.1.2 never overwrites an existing resident passkey.
+  const userId32 = crypto.getRandomValues(new Uint8Array(32));
   const challenge = crypto.getRandomValues(new Uint8Array(32));
   const shortLabel = `${walletAddress.slice(0, 6)}...${walletAddress.slice(-6)}`;
+
+  const excludeCredentials = [];
+  for (const rawId of excludeCredentialIds || []) {
+    if (!rawId) continue;
+    try {
+      const idBytes = base64UrlToBytes(rawId);
+      if (idBytes.length > 0) {
+        excludeCredentials.push({ id: idBytes, type: "public-key" });
+      }
+    } catch {
+      // Ignore corrupt saved IDs when building exclusion list.
+    }
+  }
 
   let cred;
   try {
@@ -189,6 +240,7 @@ export async function registerPrfPasskey({ walletAddress, networkTag, vaultSlot 
           residentKey: "required",
           userVerification: "required",
         },
+        ...(excludeCredentials.length > 0 ? { excludeCredentials } : {}),
         timeout: WEBAUTHN_TIMEOUT_MS,
         extensions: {
           prf: {
@@ -218,9 +270,8 @@ export async function registerPrfPasskey({ walletAddress, networkTag, vaultSlot 
   }
   savePrfCredentialId(networkTag, walletAddress, credIdB64u);
 
-  const first = prfExt.results?.first;
-  if (first instanceof ArrayBuffer && first.byteLength === 32) {
-    const prfOutputBytes = new Uint8Array(first.slice(0));
+  const prfOutputBytes = extractAndZeroPrf32(prfExt.results?.first);
+  if (prfOutputBytes) {
     if (!isAllZero(prfOutputBytes)) {
       return { credentialIdB64u: credIdB64u, prfOutputBytes };
     }

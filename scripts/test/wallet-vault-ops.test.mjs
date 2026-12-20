@@ -547,4 +547,175 @@ test("walletScanUnattributedDeposits follows multi-chunk Soroban RPC TOID cursor
   assert.equal(pending[0].symbol, "XLM");
   assert.equal(pending[0].muxId, 1042n);
   assert.equal(pending[0].amount, 100_000_000n);
+  assert.equal(pending.truncated, false);
+});
+
+test("webauthn-prf HIGH-01/MED-01/LOW-01/02: random user.id, excludeCredentials, ArrayBufferView zeroing, corrupt cred fallback, IPv6 check", async () => {
+  assert.equal(isIpLiteralHost("::1"), true);
+  assert.equal(isIpLiteralHost("fe80::1"), true);
+
+  const kp = Keypair.random();
+  const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  const installMockBrowser = ({ createImpl, getImpl }) => {
+    const store = new Map();
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        location: { hostname: "localhost" },
+        PublicKeyCredential: class {},
+        localStorage: {
+          getItem: (k) => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => store.set(k, String(v)),
+          removeItem: (k) => store.delete(k),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "navigator", {
+      value: { credentials: { create: createImpl, get: getImpl } },
+      configurable: true,
+      writable: true,
+    });
+    return store;
+  };
+
+  try {
+    // 1. Two registerPrfPasskey calls produce distinct random 32-byte user.id & pass excludeCredentials
+    const seenUserIds = [];
+    const seenExcludes = [];
+    const existingCredBytes = new Uint8Array([9, 8, 7, 6]);
+    const existingCredB64u = bytesToBase64Url(existingCredBytes);
+    const prfSrc1 = new Uint8Array(32).map((_, i) => (i + 3) & 0xff);
+    const prfSrc2 = new Uint8Array(32).map((_, i) => (i + 9) & 0xff);
+    const prfExpected1 = Uint8Array.from(prfSrc1);
+    let callIdx = 0;
+    installMockBrowser({
+      createImpl: async ({ publicKey }) => {
+        seenUserIds.push(Buffer.from(publicKey.user.id).toString("hex"));
+        seenExcludes.push(publicKey.excludeCredentials || []);
+        const view = callIdx === 0 ? prfSrc1 : prfSrc2;
+        callIdx += 1;
+        return {
+          rawId: new Uint8Array([1, 2, 3, callIdx]).buffer,
+          getClientExtensionResults: () => ({
+            prf: { enabled: true, results: { first: view } },
+          }),
+        };
+      },
+      getImpl: async () => null,
+    });
+
+    const r1 = await registerPrfPasskey({
+      walletAddress: kp.publicKey(),
+      networkTag: "TESTNET",
+      vaultSlot: 0,
+      excludeCredentialIds: [existingCredB64u],
+    });
+    await registerPrfPasskey({
+      walletAddress: kp.publicKey(),
+      networkTag: "TESTNET",
+      vaultSlot: 0,
+    });
+    assert.equal(seenUserIds[0].length, 64);
+    assert.notEqual(seenUserIds[0], seenUserIds[1]);
+    assert.equal(seenExcludes[0].length, 1);
+    assert.deepEqual(Array.from(seenExcludes[0][0].id), Array.from(existingCredBytes));
+    // MED-01: ArrayBufferView accepted, copy returned intact, source buffer immediately zeroed
+    assert.deepEqual(r1.prfOutputBytes, prfExpected1);
+    assert.equal(prfSrc1.every((b) => b === 0), true);
+    assert.equal(prfSrc2.every((b) => b === 0), true);
+
+    // 2. LOW-01: corrupt saved credentialIdB64u clears storage and omits allowCredentials
+    let capturedGetOpts = null;
+    const prfGetSrc = new Uint8Array(32).fill(0x55);
+    const store = installMockBrowser({
+      createImpl: async () => null,
+      getImpl: async ({ publicKey }) => {
+        capturedGetOpts = publicKey;
+        return {
+          rawId: new Uint8Array([4, 5, 6, 7]).buffer,
+          getClientExtensionResults: () => ({
+            prf: { results: { first: prfGetSrc.buffer } },
+          }),
+        };
+      },
+    });
+    store.set(`mux204:prf-cred:TESTNET:${kp.publicKey()}`, "!!!not-base64!!!");
+    const unlocked = await unlockWithPrfPasskey({
+      walletAddress: kp.publicKey(),
+      networkTag: "TESTNET",
+      vaultSlot: 0,
+      credentialIdB64u: "!!!not-base64!!!",
+    });
+    assert.equal(capturedGetOpts.allowCredentials, undefined);
+    assert.equal(unlocked.prfOutputBytes.every((b) => b === 0x55), true);
+    assert.equal(prfGetSrc.every((b) => b === 0), true);
+    assert.equal(store.get(`mux204:prf-cred:TESTNET:${kp.publicKey()}`), bytesToBase64Url(new Uint8Array([4, 5, 6, 7])));
+  } finally {
+    if (origWindowDesc) Object.defineProperty(globalThis, "window", origWindowDesc);
+    else delete globalThis.window;
+    if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
+    else delete globalThis.navigator;
+  }
+});
+
+test("walletScanUnattributedDeposits deduplicates overlapping refHash events and breaks cursor cycles", async () => {
+  const sacs = getCanonicalSacs("testnet");
+  const senderKp = Keypair.random();
+  const c0 = `${(6343347n << 32n).toString().padStart(19, "0")}-4294967295`;
+  const evt = {
+    type: "contract",
+    ledger: 6353340,
+    id: `${(6353340n << 32n).toString().padStart(19, "0")}-0000000000`,
+    txHash: "cd".repeat(32),
+    inSuccessfulContractCall: true,
+    contractId: sacs.XLM,
+    topic: [
+      xdr.ScVal.scvSymbol("transfer"),
+      Address.fromString(senderKp.publicKey()).toScVal(),
+      Address.fromString(TEST_VAULT_ID).toScVal(),
+      xdr.ScVal.scvString("xlm"),
+    ],
+    value: xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("amount"),
+        val: nativeToScVal(50_000_000n, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("to_muxed_id"),
+        val: xdr.ScVal.scvU64(xdr.Uint64.fromString("1042")),
+      }),
+    ]),
+  };
+  let calls = 0;
+  const server = {
+    async getHealth() {
+      return { latestLedger: 6353348, oldestLedger: 6232383 };
+    },
+    async getEvents() {
+      calls += 1;
+      // Return same cursor c0 repeatedly -> seenCursors MUST break after call 2!
+      return { events: [evt], cursor: c0, latestLedger: 6353348 };
+    },
+    async simulateTransaction() {
+      return {
+        _parsed: true,
+        id: "1",
+        latestLedger: 6353348,
+        minResourceFee: "1000",
+        events: [],
+        transactionData: new SorobanDataBuilder().setResourceFee(1000).setResources(100_000, 0, 0),
+        result: { retval: xdr.ScVal.scvBool(false), auth: [] },
+      };
+    },
+  };
+  const pending = await walletScanUnattributedDeposits(server, {
+    vaultId: TEST_VAULT_ID,
+    network: "testnet",
+  });
+  assert.equal(calls, 2);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].amount, 50_000_000n);
 });

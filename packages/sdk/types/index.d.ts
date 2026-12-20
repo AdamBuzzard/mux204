@@ -193,6 +193,11 @@ export function extractCloseTimeMs(headerInput: unknown): {
   rawCloseTimeSec: bigint;
 };
 
+export type SignFeePayerTx = (
+  unsignedXdr: string,
+  context: { networkPassphrase: string; sourceAddress: string; txHash: string },
+) => Promise<string>;
+
 export interface SubmitOperationsOptions {
   server: rpc.Server;
   sourceAccount: Account;
@@ -200,6 +205,7 @@ export interface SubmitOperationsOptions {
   signPayload?: PrepareAndSignOptions["signPayload"];
   extraSigners?: PrepareAndSignOptions["extraSigners"];
   feePayerKeypair?: Keypair;
+  signFeePayerTx?: SignFeePayerTx;
   networkPassphrase: string;
   baseFee?: string | number;
   timeoutSeconds?: number;
@@ -221,3 +227,75 @@ export function submitOperations(
   prepared?: PreparedPqTransaction;
   error?: string;
 }>;
+
+export const PQ_DERIVATION_MIN_PASSPHRASE_LENGTH: number;
+export const DEFAULT_PQ_PBKDF2_ITERATIONS: number;
+
+export function buildPqDerivationChallenge(opts: {
+  networkPassphrase: string;
+  walletAddress: string;
+  vaultSlot?: number;
+}): string;
+
+export function canonicalizeSep53Signature(opts: {
+  signedMessage: string | Uint8Array | { type: "Buffer"; data: number[] };
+  signerAddress?: string;
+  walletAddress: string;
+  challenge: string;
+}): Uint8Array;
+
+export function deriveVaultSalt(opts: {
+  networkPassphrase: string;
+  walletAddress: string;
+  vaultSlot?: number;
+}): Promise<Uint8Array>;
+
+export function predictVaultContractId(opts: {
+  networkPassphrase: string;
+  walletAddress: string;
+  vaultSlot?: number;
+  salt?: Uint8Array;
+}): Promise<string>;
+
+export function buildCreateVaultOperation(opts: {
+  deployerAddress: string;
+  wasmHashHex: string | Uint8Array;
+  salt: Uint8Array;
+  edSovPk32: Uint8Array;
+  pq65Pk: Uint8Array;
+  coldRecoveryHash32: Uint8Array;
+  reconcilerAddress?: string | null;
+}): xdr.Operation;
+
+export interface DerivedVaultKeySuite {
+  walletAddress: string;
+  networkPassphrase: string;
+  networkTag: "PUBLIC" | "TESTNET";
+  vaultSlot: number;
+  salt: Uint8Array;
+  vaultId: string;
+  challenge: string;
+  edSovKp: Keypair;
+  edSovPk32: Uint8Array;
+  pq65: { publicKey: Uint8Array; secretKey: Uint8Array };
+  pq65Hash: Uint8Array;
+  pq65HashHex: string;
+  pq44: { publicKey: Uint8Array; secretKey: Uint8Array };
+  cold87: { publicKey: Uint8Array; secretKey: Uint8Array } | null;
+  cold87Hash: Uint8Array;
+  cold87HashHex: string;
+  externalColdHash: boolean;
+  zeroize(): void;
+}
+
+export function deriveVaultKeySuiteFromEntropy(opts: {
+  walletAddress: string;
+  networkPassphrase: string;
+  vaultSlot?: number;
+  sep53Signature: string | Uint8Array | { type: "Buffer"; data: number[] };
+  signerAddress?: string;
+  passphrase: string;
+  pbkdf2Iterations?: number;
+  coldRecoveryHashHex?: string;
+  minPassphraseLength?: number;
+}): Promise<DerivedVaultKeySuite>;

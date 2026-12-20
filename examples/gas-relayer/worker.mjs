@@ -1,8 +1,20 @@
-import { Address, FeeBumpTransaction, Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
+import {
+  Address,
+  FeeBumpTransaction,
+  Keypair,
+  Networks,
+  TransactionBuilder,
+} from "@stellar/stellar-sdk/base";
 
 const DEFAULT_MAX_FEE_STROOPS = 2_500_000;
 const MIN_AUTH_TOKEN_LENGTH = 32;
 const MAX_TX_WINDOW_SECS = 600;
+const EXPIRED_GRACE_SECS = 30;
+const MAX_BODY_BYTES = 262_144;
+const MAX_TX_XDR_CHARS = 180_000;
+const MAX_RPC_RESPONSE_BYTES = 262_144;
+const RPC_ATTEMPT_TIMEOUT_MS = 10_000;
+const RPC_TOTAL_BUDGET_MS = 25_000;
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -10,8 +22,29 @@ function jsonResponse(body, status = 200) {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     },
   });
+}
+
+function logEvent(level, event, details = {}) {
+  const line = JSON.stringify({ event, ...details });
+  if (level === "error") {
+    console.error(line);
+  } else {
+    console.log(line);
+  }
+}
+
+function safeRpcHost(rawUrl) {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return "invalid-host";
+  }
 }
 
 async function constantTimeEquals(a, b) {
@@ -20,6 +53,9 @@ async function constantTimeEquals(a, b) {
     globalThis.crypto.subtle.digest("SHA-256", enc.encode(String(a ?? ""))),
     globalThis.crypto.subtle.digest("SHA-256", enc.encode(String(b ?? ""))),
   ]);
+  if (typeof globalThis.crypto?.subtle?.timingSafeEqual === "function") {
+    return globalThis.crypto.subtle.timingSafeEqual(ah, bh);
+  }
   const ab = new Uint8Array(ah);
   const bb = new Uint8Array(bh);
   let diff = 0;
@@ -43,10 +79,20 @@ function parseAllowlist(raw) {
 }
 
 function parseRpcUrls(raw) {
-  return String(raw ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const out = [];
+  for (const part of String(raw ?? "").split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:") {
+        out.push(trimmed);
+      }
+    } catch {
+      // Ignore malformed RPC URLs.
+    }
+  }
+  return out;
 }
 
 function resolveNetworkPassphrase(rawNetwork) {
@@ -55,13 +101,53 @@ function resolveNetworkPassphrase(rawNetwork) {
   if (net === "mainnet" || net === "public") {
     return { network: "mainnet", networkPassphrase: Networks.PUBLIC };
   }
-  throw new RelayValidationError(500, `Unsupported STELLAR_NETWORK "${rawNetwork}"`);
+  logEvent("error", "misconfigured_network");
+  throw new RelayValidationError(500, "Relayer misconfigured");
 }
 
 class RelayValidationError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
+  }
+}
+
+async function readJsonWithLimit(msg, maxBytes) {
+  const contentLength = Number(msg.headers?.get?.("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await msg.body?.cancel?.().catch(() => {});
+    throw new RelayValidationError(413, `Payload exceeds ${maxBytes}-byte limit`);
+  }
+  if (!msg.body) {
+    throw new RelayValidationError(400, "Missing request body");
+  }
+  const reader = msg.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RelayValidationError(413, `Payload exceeds ${maxBytes}-byte limit`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(merged));
+  } catch {
+    throw new RelayValidationError(400, "Request body must be valid JSON");
   }
 }
 
@@ -72,18 +158,20 @@ export function validateRelayTransaction(
   if (typeof txXdr !== "string" || txXdr.trim().length === 0) {
     throw new RelayValidationError(400, "Missing base64 transaction XDR");
   }
+  const trimmedXdr = txXdr.trim();
+  if (trimmedXdr.length > MAX_TX_XDR_CHARS) {
+    throw new RelayValidationError(413, "Transaction XDR exceeds maximum allowed size");
+  }
   if (!(allowedVaultIds instanceof Set) || allowedVaultIds.size === 0) {
-    throw new RelayValidationError(500, "Relayer ALLOWED_VAULT_IDS allowlist is empty");
+    logEvent("error", "misconfigured_allowlist");
+    throw new RelayValidationError(500, "Relayer misconfigured");
   }
 
   let parsed;
   try {
-    parsed = TransactionBuilder.fromXDR(txXdr.trim(), networkPassphrase);
-  } catch (err) {
-    throw new RelayValidationError(
-      400,
-      `Invalid transaction XDR: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    parsed = TransactionBuilder.fromXDR(trimmedXdr, networkPassphrase);
+  } catch {
+    throw new RelayValidationError(400, "Invalid transaction XDR");
   }
 
   if (parsed instanceof FeeBumpTransaction) {
@@ -99,12 +187,21 @@ export function validateRelayTransaction(
     throw new RelayValidationError(403, "Transaction sourceAccount must match relayer public key");
   }
 
+  const minTime = Number(parsed.timeBounds?.minTime ?? 0);
   const maxTime = Number(parsed.timeBounds?.maxTime ?? 0);
   const nowSecs = Math.floor(Date.now() / 1000);
-  if (!parsed.timeBounds || !Number.isFinite(maxTime) || maxTime <= 0 || maxTime > nowSecs + MAX_TX_WINDOW_SECS) {
+  if (
+    !parsed.timeBounds ||
+    !Number.isFinite(minTime) ||
+    !Number.isFinite(maxTime) ||
+    maxTime <= 0 ||
+    minTime > maxTime ||
+    maxTime < nowSecs - EXPIRED_GRACE_SECS ||
+    maxTime > nowSecs + MAX_TX_WINDOW_SECS
+  ) {
     throw new RelayValidationError(
       400,
-      `Transaction must specify finite timeBounds.maxTime within ${MAX_TX_WINDOW_SECS}s`,
+      `Transaction must specify valid finite timeBounds.maxTime within ${MAX_TX_WINDOW_SECS}s`,
     );
   }
 
@@ -214,24 +311,38 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
     let relayerKp = null;
 
     try {
-      const secret = String(env?.FEE_PAYER_SECRET ?? "").trim();
-      if (!secret) {
-        return jsonResponse({ error: "Relayer FEE_PAYER_SECRET is not configured" }, 500);
+      const isHealth = request.method === "GET" && url.pathname === "/health";
+      const isRelay = request.method === "POST" && url.pathname === "/relay";
+      if (!isHealth && !isRelay) {
+        return jsonResponse({ error: "Method or path not allowed" }, 405);
       }
+
       const rpcUrls = parseRpcUrls(env?.STELLAR_RPC_URL);
       if (rpcUrls.length === 0) {
-        return jsonResponse({ error: "Relayer STELLAR_RPC_URL is not configured" }, 500);
+        logEvent("error", "misconfigured_rpc_urls");
+        return jsonResponse({ error: "Relayer misconfigured" }, 500);
       }
       const { network, networkPassphrase } = resolveNetworkPassphrase(env?.STELLAR_NETWORK);
       const allowedVaultIds = parseAllowlist(env?.ALLOWED_VAULT_IDS);
+      if (allowedVaultIds.size === 0) {
+        logEvent("error", "misconfigured_allowlist");
+        return jsonResponse({ error: "Relayer misconfigured" }, 500);
+      }
       const maxFeeRaw = Number(env?.MAX_TOTAL_FEE_STROOPS ?? DEFAULT_MAX_FEE_STROOPS);
       const maxFeeStroops =
         Number.isFinite(maxFeeRaw) && maxFeeRaw > 0 ? Math.floor(maxFeeRaw) : DEFAULT_MAX_FEE_STROOPS;
 
-      relayerKp = Keypair.fromSecret(secret);
-      const relayerPublicKey = relayerKp.publicKey();
-
-      if (request.method === "GET" && url.pathname === "/health") {
+      if (isHealth) {
+        let relayerPublicKey = String(env?.RELAYER_PUBLIC_KEY ?? "").trim();
+        if (!relayerPublicKey) {
+          const secret = String(env?.FEE_PAYER_SECRET ?? "").trim();
+          if (!secret) {
+            logEvent("error", "misconfigured_payer_secret");
+            return jsonResponse({ error: "Relayer misconfigured" }, 500);
+          }
+          relayerKp = Keypair.fromSecret(secret);
+          relayerPublicKey = relayerKp.publicKey();
+        }
         return jsonResponse({
           ok: true,
           network,
@@ -241,29 +352,42 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
         });
       }
 
-      if (request.method !== "POST" || url.pathname !== "/relay") {
-        return jsonResponse({ error: "Method or path not allowed" }, 405);
+      if (env?.RELAY_RATE_LIMITER && typeof env.RELAY_RATE_LIMITER.limit === "function") {
+        const key = request.headers.get("cf-connecting-ip") || "global";
+        const { success } = await env.RELAY_RATE_LIMITER.limit({ key });
+        if (!success) {
+          logEvent("log", "rate_limited");
+          return jsonResponse({ error: "Rate limit exceeded" }, 429);
+        }
       }
 
       const requiredToken = String(env?.RELAYER_AUTH_TOKEN ?? "").trim();
       if (requiredToken.length < MIN_AUTH_TOKEN_LENGTH) {
-        return jsonResponse(
-          { error: `Relayer RELAYER_AUTH_TOKEN must be configured (>= ${MIN_AUTH_TOKEN_LENGTH} chars)` },
-          500,
-        );
+        logEvent("error", "misconfigured_auth_token");
+        return jsonResponse({ error: "Relayer misconfigured" }, 500);
       }
       const authHeader = request.headers.get("authorization") || "";
       const expectedHeader = `Bearer ${requiredToken}`;
       if (!(await constantTimeEquals(authHeader, expectedHeader))) {
+        logEvent("log", "auth_rejected");
         return jsonResponse({ error: "Unauthorized" }, 401);
       }
 
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return jsonResponse({ error: "Request body must be valid JSON" }, 400);
+      const mediaType = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (mediaType !== "application/json") {
+        await request.body?.cancel?.().catch(() => {});
+        return jsonResponse({ error: "Content-Type must be application/json" }, 415);
       }
+
+      const body = await readJsonWithLimit(request, MAX_BODY_BYTES);
+
+      const secret = String(env?.FEE_PAYER_SECRET ?? "").trim();
+      if (!secret) {
+        logEvent("error", "misconfigured_payer_secret");
+        return jsonResponse({ error: "Relayer misconfigured" }, 500);
+      }
+      relayerKp = Keypair.fromSecret(secret);
+      const relayerPublicKey = relayerKp.publicKey();
 
       const validated = validateRelayTransaction(body?.txXdr, {
         relayerPublicKey,
@@ -278,7 +402,20 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       let result = null;
       let lastTryAgainResult = null;
       let lastUpstreamErr = "Upstream RPC error";
+      const deadline = Date.now() + RPC_TOTAL_BUDGET_MS;
+
       for (const rpcUrl of rpcUrls) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 500) {
+          lastUpstreamErr = "Upstream RPC deadline exceeded";
+          break;
+        }
+        const rpcHost = safeRpcHost(rpcUrl);
+        const timeoutSig = AbortSignal.timeout(Math.min(RPC_ATTEMPT_TIMEOUT_MS, remainingMs));
+        const signal =
+          request.signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([request.signal, timeoutSig])
+            : timeoutSig;
         try {
           const rpcRes = await fetchImpl(rpcUrl, {
             method: "POST",
@@ -289,26 +426,43 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
               method: "sendTransaction",
               params: { transaction: signedXdr },
             }),
-            signal: AbortSignal.timeout(20_000),
+            signal,
           });
           if (!rpcRes.ok) {
+            await rpcRes.body?.cancel?.().catch(() => {});
             lastUpstreamErr = `Upstream RPC HTTP ${rpcRes.status}`;
+            logEvent("error", "rpc_http_error", { rpcHost, httpStatus: rpcRes.status });
             continue;
           }
-          const rpcJson = await rpcRes.json();
+          const rpcJson = await readJsonWithLimit(rpcRes, MAX_RPC_RESPONSE_BYTES);
           if (rpcJson?.error) {
-            lastUpstreamErr = rpcJson.error.message || "Upstream RPC error";
+            lastUpstreamErr = "Upstream RPC error";
+            logEvent("error", "rpc_json_error", { rpcHost });
             continue;
           }
           const candidate = rpcJson?.result ?? {};
           if (candidate.status === "TRY_AGAIN_LATER") {
             lastTryAgainResult = candidate;
+            logEvent("log", "rpc_try_again_later", { rpcHost });
             continue;
           }
           result = candidate;
+          logEvent("log", "relay_submitted", {
+            rpcHost,
+            status: candidate.status || "UNKNOWN",
+            txHash: validated.txHash,
+            targetContractId: validated.targetContractId,
+            feeStroops: validated.feeStroops,
+          });
           break;
         } catch (err) {
-          lastUpstreamErr = err instanceof Error ? err.message : String(err);
+          if (request.signal?.aborted) {
+            lastUpstreamErr = "Client disconnected";
+            break;
+          }
+          const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+          lastUpstreamErr = isTimeout ? "Upstream RPC timeout" : "Upstream RPC transport error";
+          logEvent("error", "rpc_attempt_failed", { rpcHost, isTimeout });
         }
       }
       if (result === null && lastTryAgainResult !== null) {
@@ -328,10 +482,11 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       if (err instanceof RelayValidationError) {
         return jsonResponse({ error: err.message }, err.status);
       }
-      return jsonResponse(
-        { error: err instanceof Error ? err.message : "Internal relayer error" },
-        500,
-      );
+      logEvent("error", "unhandled_error", {
+        path: url.pathname,
+        errName: err instanceof Error ? err.name : "UnknownError",
+      });
+      return jsonResponse({ error: "Internal relayer error" }, 500);
     } finally {
       zeroizeKeypair(relayerKp);
     }

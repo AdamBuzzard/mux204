@@ -528,3 +528,131 @@ test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on H
     "https://rpc-backup.invalid",
   ]);
 });
+
+test("gas-relayer worker: enforces 415 Content-Type, 413 body cap, 429 rate limit, https-only RPC, body.cancel(), and sanitized errors", async () => {
+  const relayerKp = Keypair.random();
+  const relayerPub = relayerKp.publicKey();
+  const token = "edge-hardening-token-0123456789abcdef";
+  const secretRpcPathToken = "SUPER_SECRET_RPC_API_KEY_999";
+  const env = {
+    FEE_PAYER_SECRET: relayerKp.secret(),
+    RELAYER_AUTH_TOKEN: token,
+    STELLAR_NETWORK: "testnet",
+    STELLAR_RPC_URL: `http://insecure.invalid, https://rpc-503.invalid/${secretRpcPathToken}, https://rpc-boom.invalid/${secretRpcPathToken}`,
+    ALLOWED_VAULT_IDS: TEST_VAULT_ID,
+    MAX_TOTAL_FEE_STROOPS: "200000",
+  };
+
+  let cancelledBodies = 0;
+  const calledUrls = [];
+  const mockFetch = async (url) => {
+    calledUrls.push(url);
+    if (url.includes("rpc-503.invalid")) {
+      return new Response("down", {
+        status: 503,
+        headers: { "content-type": "text/plain" },
+      });
+    }
+    throw new Error(`connect failed to ${url}`);
+  };
+  const origCancel = ReadableStream.prototype.cancel;
+  ReadableStream.prototype.cancel = function (...args) {
+    cancelledBodies += 1;
+    return origCancel.apply(this, args);
+  };
+
+  try {
+    const handler = createRelayerHandler(mockFetch);
+    const okTx = buildVaultInvokeTx(relayerPub, { auth: [makeVaultAddrAuthEntry(TEST_VAULT_ID)] });
+
+    // 1. 415 non-JSON Content-Type
+    const res415 = await handler(
+      new Request("https://relayer.test/relay", {
+        method: "POST",
+        headers: { "content-type": "text/plain", authorization: `Bearer ${token}` },
+        body: "hello",
+      }),
+      env,
+    );
+    assert.equal(res415.status, 415);
+    assert.equal(res415.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res415.headers.get("x-frame-options"), "DENY");
+
+    // 2. 413 oversized request body
+    const res413 = await handler(
+      new Request("https://relayer.test/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ txXdr: "A".repeat(270_000) }),
+      }),
+      env,
+    );
+    assert.equal(res413.status, 413);
+
+    // 3. 429 optional native rate limiter
+    const res429 = await handler(
+      new Request("https://relayer.test/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ txXdr: okTx.toXDR("base64") }),
+      }),
+      { ...env, RELAY_RATE_LIMITER: { limit: async () => ({ success: false }) } },
+    );
+    assert.equal(res429.status, 429);
+
+    // 4. http://-only RPC fails closed with generic sanitized 500
+    const resInsecure = await handler(new Request("https://relayer.test/health"), {
+      ...env,
+      STELLAR_RPC_URL: "http://plaintext-rpc.invalid",
+    });
+    assert.equal(resInsecure.status, 500);
+    assert.equal((await resInsecure.json()).error, "Relayer misconfigured");
+
+    // 5. Expired timeBounds rejected cleanly (400)
+    const expiredTx = new TransactionBuilder(new Account(relayerPub, "100"), {
+      fee: "50000",
+      networkPassphrase: Networks.TESTNET,
+      timebounds: { minTime: 1, maxTime: 100 },
+    })
+      .addOperation(
+        Operation.invokeHostFunction({
+          func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+            new xdr.InvokeContractArgs({
+              contractAddress: Address.fromString(TEST_VAULT_ID).toScAddress(),
+              functionName: "pq_only_mode",
+              args: [],
+            }),
+          ),
+          auth: [makeVaultAddrAuthEntry(TEST_VAULT_ID)],
+        }),
+      )
+      .build();
+    const resExpired = await handler(
+      new Request("https://relayer.test/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ txXdr: expiredTx.toXDR("base64") }),
+      }),
+      env,
+    );
+    assert.equal(resExpired.status, 400);
+
+    // 6. Failover skips http://, cancels 503 body, and sanitizes 502 error (no RPC API key leaked)
+    const res502 = await handler(
+      new Request("https://relayer.test/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ txXdr: okTx.toXDR("base64") }),
+      }),
+      env,
+    );
+    assert.equal(res502.status, 502);
+    const body502 = await res502.text();
+    assert.equal(body502.includes(secretRpcPathToken), false);
+    assert.equal(body502.includes("rpc-boom.invalid"), false);
+    assert.equal(calledUrls.some((u) => u.startsWith("http://")), false);
+    assert.ok(cancelledBodies >= 1);
+  } finally {
+    ReadableStream.prototype.cancel = origCancel;
+  }
+});

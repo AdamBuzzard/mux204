@@ -1,0 +1,320 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import {
+  buildCreateVaultOperation,
+  buildPqDerivationChallenge,
+  bytesToHex,
+  canonicalizeSep53Signature,
+  deriveVaultKeySuiteFromEntropy,
+  deriveVaultSalt,
+  predictVaultContractId,
+  submitOperations,
+} from "../src/index.js";
+
+const TEST_WASM_HASH = "0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5";
+const FAST_ITERS = 100_000;
+
+test("derive.js: buildPqDerivationChallenge is origin-free and validates inputs", () => {
+  const kp = Keypair.random();
+  const cPub = buildPqDerivationChallenge({
+    networkPassphrase: Networks.PUBLIC,
+    walletAddress: kp.publicKey(),
+    vaultSlot: 0,
+  });
+  assert.equal(
+    cPub,
+    `mux204:v1:pq-derive\nnetwork=PUBLIC\nwallet=${kp.publicKey()}\nslot=0`,
+  );
+  assert.equal(cPub.includes("origin="), false);
+  assert.throws(() =>
+    buildPqDerivationChallenge({
+      networkPassphrase: "Unknown Network",
+      walletAddress: kp.publicKey(),
+    }),
+  );
+  assert.throws(() =>
+    buildPqDerivationChallenge({
+      networkPassphrase: Networks.TESTNET,
+      walletAddress: "BAD",
+    }),
+  );
+  assert.throws(() =>
+    buildPqDerivationChallenge({
+      networkPassphrase: Networks.TESTNET,
+      walletAddress: kp.publicKey(),
+      vaultSlot: -1,
+    }),
+  );
+});
+
+test("derive.js: canonicalizeSep53Signature normalizes encodings and verifies Ed25519", () => {
+  const kp = Keypair.random();
+  const otherKp = Keypair.random();
+  const challenge = buildPqDerivationChallenge({
+    networkPassphrase: Networks.TESTNET,
+    walletAddress: kp.publicKey(),
+    vaultSlot: 2,
+  });
+  const sigRaw = Uint8Array.from(kp.signMessage(challenge));
+  assert.equal(sigRaw.length, 64);
+
+  const b64Once = Buffer.from(sigRaw).toString("base64");
+  const b64Twice = Buffer.from(b64Once, "ascii").toString("base64");
+  const bufferJson = { type: "Buffer", data: Array.from(sigRaw) };
+
+  for (const variant of [sigRaw, b64Once, b64Twice, bufferJson, Buffer.from(b64Once, "ascii")]) {
+    const out = canonicalizeSep53Signature({
+      signedMessage: variant,
+      signerAddress: kp.publicKey(),
+      walletAddress: kp.publicKey(),
+      challenge,
+    });
+    assert.deepEqual(out, sigRaw);
+  }
+
+  // Wrong signerAddress fails closed
+  assert.throws(
+    () =>
+      canonicalizeSep53Signature({
+        signedMessage: b64Once,
+        signerAddress: otherKp.publicKey(),
+        walletAddress: kp.publicKey(),
+        challenge,
+      }),
+    /signerAddress mismatch/,
+  );
+
+  // Tampered signature byte fails local verification
+  const tampered = Uint8Array.from(sigRaw);
+  tampered[0] ^= 0xff;
+  assert.throws(
+    () =>
+      canonicalizeSep53Signature({
+        signedMessage: tampered,
+        walletAddress: kp.publicKey(),
+        challenge,
+      }),
+    /failed local Ed25519 verification/,
+  );
+});
+
+test("derive.js: dual-factor PQ derivation is deterministic, passphrase-isolated, and zeroizes cleanly", async () => {
+  const kp = Keypair.random();
+  const challenge = buildPqDerivationChallenge({
+    networkPassphrase: Networks.TESTNET,
+    walletAddress: kp.publicKey(),
+    vaultSlot: 0,
+  });
+  const sigB64 = Buffer.from(kp.signMessage(challenge)).toString("base64");
+
+  // Short passphrase rejected
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromEntropy({
+        walletAddress: kp.publicKey(),
+        networkPassphrase: Networks.TESTNET,
+        sep53Signature: sigB64,
+        passphrase: "short",
+        pbkdf2Iterations: FAST_ITERS,
+      }),
+    /at least 12 characters/,
+  );
+
+  // All-zero external cold hash rejected
+  await assert.rejects(
+    () =>
+      deriveVaultKeySuiteFromEntropy({
+        walletAddress: kp.publicKey(),
+        networkPassphrase: Networks.TESTNET,
+        sep53Signature: sigB64,
+        passphrase: "correct-horse-battery-staple",
+        pbkdf2Iterations: FAST_ITERS,
+        coldRecoveryHashHex: "00".repeat(32),
+      }),
+    /all zeros/,
+  );
+
+  const s1 = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.TESTNET,
+    sep53Signature: sigB64,
+    signerAddress: kp.publicKey(),
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+  const s2 = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.TESTNET,
+    sep53Signature: sigB64,
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+  const sOtherPass = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.TESTNET,
+    sep53Signature: sigB64,
+    passphrase: "different-strong-pq-passphrase",
+    pbkdf2Iterations: FAST_ITERS,
+  });
+
+  // Deterministic across unlocks
+  assert.equal(s1.vaultId, s2.vaultId);
+  assert.equal(s1.pq65HashHex, s2.pq65HashHex);
+  assert.equal(s1.cold87HashHex, s2.cold87HashHex);
+  assert.equal(StrKey.isValidContract(s1.vaultId), true);
+  assert.equal(s1.pq65.publicKey.length, 1952);
+  assert.equal(s1.pq44.publicKey.length, 1312);
+  assert.equal(s1.cold87.publicKey.length, 2592);
+
+  // Same Ed25519 signature + different passphrase produces completely independent keys
+  assert.notEqual(s1.pq65HashHex, sOtherPass.pq65HashHex);
+  assert.notEqual(s1.cold87HashHex, sOtherPass.cold87HashHex);
+  assert.notEqual(bytesToHex(s1.pq44.publicKey), bytesToHex(sOtherPass.pq44.publicKey));
+  assert.notEqual(s1.edSovKp.publicKey(), sOtherPass.edSovKp.publicKey());
+  // Vault ID stays identical (public salt depends only on network + wallet + slot)
+  assert.equal(s1.vaultId, sOtherPass.vaultId);
+
+  // External cold hash override skips deriving ML-DSA-87 secret key
+  const extHash = "ab".repeat(32);
+  const sExt = await deriveVaultKeySuiteFromEntropy({
+    walletAddress: kp.publicKey(),
+    networkPassphrase: Networks.TESTNET,
+    sep53Signature: sigB64,
+    passphrase: "correct-horse-battery-staple",
+    pbkdf2Iterations: FAST_ITERS,
+    coldRecoveryHashHex: extHash,
+  });
+  assert.equal(sExt.externalColdHash, true);
+  assert.equal(sExt.cold87, null);
+  assert.equal(sExt.cold87HashHex, extHash);
+
+  // Zeroize wipes every secret buffer in RAM
+  s1.zeroize();
+  assert.equal(s1.pq65.secretKey.every((b) => b === 0), true);
+  assert.equal(s1.pq44.secretKey.every((b) => b === 0), true);
+  assert.equal(s1.cold87.secretKey.every((b) => b === 0), true);
+  if (s1.edSovKp._secretSeed) {
+    assert.equal(s1.edSovKp._secretSeed.every((b) => b === 0), true);
+  }
+  s2.zeroize();
+  sOtherPass.zeroize();
+  sExt.zeroize();
+});
+
+test("derive.js: predictVaultContractId and 5-arg createCustomContract builder", async () => {
+  const deployer = Keypair.random();
+  const salt = await deriveVaultSalt({
+    networkPassphrase: Networks.PUBLIC,
+    walletAddress: deployer.publicKey(),
+    vaultSlot: 1,
+  });
+  const predicted1 = await predictVaultContractId({
+    networkPassphrase: Networks.PUBLIC,
+    walletAddress: deployer.publicKey(),
+    vaultSlot: 1,
+  });
+  const predicted2 = await predictVaultContractId({
+    networkPassphrase: Networks.PUBLIC,
+    walletAddress: deployer.publicKey(),
+    vaultSlot: 1,
+    salt,
+  });
+  assert.equal(predicted1, predicted2);
+  assert.equal(StrKey.isValidContract(predicted1), true);
+
+  const op = buildCreateVaultOperation({
+    deployerAddress: deployer.publicKey(),
+    wasmHashHex: TEST_WASM_HASH,
+    salt,
+    edSovPk32: Uint8Array.from(deployer.rawPublicKey()),
+    pq65Pk: new Uint8Array(1952).fill(7),
+    coldRecoveryHash32: new Uint8Array(32).fill(9),
+  });
+  const roundTripped = new TransactionBuilder(new Account(deployer.publicKey(), "1"), {
+    fee: "10000",
+    networkPassphrase: Networks.PUBLIC,
+  })
+    .addOperation(op)
+    .setTimeout(60)
+    .build();
+  const parsedOp = roundTripped.operations[0];
+  assert.equal(parsedOp.type, "invokeHostFunction");
+  const args = parsedOp.func.value.constructorArgs;
+  assert.equal(args.length, 5);
+  assert.equal(args[1].type, "scvU32");
+  assert.equal(args[1].value, 1);
+  assert.equal(args[4].type, "scvVoid");
+});
+
+test("wallet.js: submitOperations with signFeePayerTx confirms valid signature and fails closed on tampering", async () => {
+  const walletKp = Keypair.random();
+  const destKp = Keypair.random();
+  const srcAcc = new Account(walletKp.publicKey(), "42");
+  const op = Operation.createAccount({
+    destination: destKp.publicKey(),
+    startingBalance: "10",
+  });
+
+  let sendCalls = 0;
+  const mockServer = {
+    async sendTransaction(tx) {
+      sendCalls += 1;
+      assert.equal(tx.signatures.length, 1);
+      return { status: "PENDING" };
+    },
+    async getTransaction() {
+      return { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 12345 };
+    },
+  };
+
+  // Valid external wallet signature confirms
+  const ok = await submitOperations([op], {
+    server: mockServer,
+    sourceAccount: srcAcc,
+    networkPassphrase: Networks.TESTNET,
+    pollIntervalMs: 1,
+    signFeePayerTx: async (unsignedXdr, ctx) => {
+      const tx = TransactionBuilder.fromXDR(unsignedXdr, ctx.networkPassphrase);
+      assert.equal(bytesToHex(tx.hash()), ctx.txHash);
+      tx.sign(walletKp);
+      return tx.toXDR("base64");
+    },
+  });
+  assert.equal(ok.status, "confirmed");
+  assert.equal(ok.ledger, 12345);
+  assert.equal(sendCalls, 1);
+
+  // Tampered XDR (fee changed by wallet -> hash mismatch) fails closed before broadcast
+  await assert.rejects(
+    () =>
+      submitOperations([op], {
+        server: mockServer,
+        sourceAccount: srcAcc,
+        networkPassphrase: Networks.TESTNET,
+        signFeePayerTx: async (unsignedXdr, ctx) => {
+          const tx = TransactionBuilder.fromXDR(unsignedXdr, ctx.networkPassphrase);
+          const mutated = TransactionBuilder.cloneFrom(tx, {
+            fee: "99999",
+            networkPassphrase: ctx.networkPassphrase,
+          }).build();
+          mutated.sign(walletKp);
+          return mutated.toXDR("base64");
+        },
+      }),
+    /mutated transaction hash/,
+  );
+
+  // Unsigned returned envelope fails closed before broadcast
+  await assert.rejects(
+    () =>
+      submitOperations([op], {
+        server: mockServer,
+        sourceAccount: srcAcc,
+        networkPassphrase: Networks.TESTNET,
+        signFeePayerTx: async (unsignedXdr) => unsignedXdr,
+      }),
+    /unsigned transaction envelope/,
+  );
+  assert.equal(sendCalls, 1);
+});

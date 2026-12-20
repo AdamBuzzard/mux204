@@ -587,7 +587,7 @@ function renderRailContent() {
             </div>
           </div>
           <div class="meter-track" aria-hidden="true">
-            <div class="${isSolvent ? "meter-fill-emerald" : "meter-fill-crimson"}" style="width: 100%"></div>
+            <div class="${isSolvent ? "meter-fill-emerald" : "meter-fill-crimson"}"></div>
           </div>
         </div>
 

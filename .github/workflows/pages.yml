@@ -36,10 +36,14 @@ jobs:
       - name: Build static web bundle
         run: npm run build:web
 
-      - name: Verify pinned mux204.wasm SHA-256
+      - name: Verify static bundle, CSP, and pinned mux204.wasm SHA-256
         run: |
           test -f apps/web/dist/index.html
+          test -f apps/web/dist/theme-init.js
           test -f apps/web/dist/mux204.wasm
+          grep -q 'http-equiv="Content-Security-Policy"' apps/web/dist/index.html
+          ! grep -qiE 'unsafe-inline|unsafe-eval|frame-ancestors' apps/web/dist/index.html
+          rm -f apps/web/dist/_headers
           EXPECTED="0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5"
           ACTUAL=$(sha256sum apps/web/dist/mux204.wasm | awk '{print $1}')
           test "$ACTUAL" = "$EXPECTED"

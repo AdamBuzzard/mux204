@@ -39,3 +39,14 @@ export {
 export { extractCloseTimeMs } from "./cap88.js";
 
 export { submitOperations } from "./wallet.js";
+
+export {
+  DEFAULT_PQ_PBKDF2_ITERATIONS,
+  PQ_DERIVATION_MIN_PASSPHRASE_LENGTH,
+  buildCreateVaultOperation,
+  buildPqDerivationChallenge,
+  canonicalizeSep53Signature,
+  deriveVaultKeySuiteFromEntropy,
+  deriveVaultSalt,
+  predictVaultContractId,
+} from "./derive.js";

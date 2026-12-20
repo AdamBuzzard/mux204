@@ -1009,11 +1009,13 @@ table.monitor-table {
 }
 
 .meter-fill-emerald {
+  width: 100%;
   height: 100%;
   background: var(--emerald-border);
 }
 
 .meter-fill-crimson {
+  width: 100%;
   height: 100%;
   background: var(--crimson-border);
 }

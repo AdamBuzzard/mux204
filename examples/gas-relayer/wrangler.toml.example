@@ -1,14 +1,37 @@
 name = "mux204-gas-relayer"
 main = "worker.mjs"
 compatibility_date = "2026-12-16"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["no_nodejs_compat"]
+
+# Production hardening: bind a Custom Domain behind Cloudflare WAF/Access and disable public *.workers.dev URLs:
+# workers_dev = false
+# routes = [{ pattern = "relayer.example.com", custom_domain = true }]
+preview_urls = false
+
+[limits]
+cpu_ms = 100
+subrequests = 10
 
 [observability]
 enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
 
 [observability.traces]
 enabled = true
 head_sampling_rate = 1
+
+# Optional native Workers Rate Limiting binding (requires Wrangler >= 4.36.0):
+# [[ratelimits]]
+# name = "RELAY_RATE_LIMITER"
+# namespace_id = "20401"
+#   [ratelimits.simple]
+#   limit = 30
+#   period = 60
 
 [vars]
 STELLAR_NETWORK = "mainnet"
@@ -18,4 +41,6 @@ MAX_TOTAL_FEE_STROOPS = "2500000"
 
 # Set secrets via Wrangler (never commit values):
 #   wrangler secret put FEE_PAYER_SECRET
-#   wrangler secret put RELAYER_AUTH_TOKEN
+#   wrangler secret put RELAYER_AUTH_TOKEN   # generate with: openssl rand -hex 32
+#   # If STELLAR_RPC_URL contains a paid provider API key, remove it from [vars] and use:
+#   # wrangler secret put STELLAR_RPC_URL

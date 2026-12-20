@@ -25,6 +25,7 @@ export async function submitOperations(
     signPayload,
     extraSigners = [],
     feePayerKeypair,
+    signFeePayerTx,
     networkPassphrase,
     baseFee = BASE_FEE,
     timeoutSeconds = 60,
@@ -36,6 +37,9 @@ export async function submitOperations(
 ) {
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new TypeError("operations must be a non-empty array of Operations or base64 XDR strings");
+  }
+  if (feePayerKeypair && typeof signFeePayerTx === "function") {
+    throw new TypeError("Provide either feePayerKeypair or signFeePayerTx, not both");
   }
 
   // Clone sourceAccount so retries/failures never advance caller's sequence counter out-of-band.
@@ -70,6 +74,26 @@ export async function submitOperations(
 
   // Compute deterministic txHash BEFORE network I/O so ambiguous failures never double-spend.
   const txHash = prepared?.txHash ?? bytesToHex(txToSubmit.hash());
+
+  if (typeof signFeePayerTx === "function") {
+    const unsignedXdr = prepared?.xdrBase64 ?? txToSubmit.toXDR("base64");
+    const signedXdr = await signFeePayerTx(unsignedXdr, {
+      networkPassphrase,
+      sourceAddress: clonedSource.accountId(),
+      txHash,
+    });
+    if (typeof signedXdr !== "string" || signedXdr.trim().length === 0) {
+      throw new Error("signFeePayerTx did not return a signed base64 transaction XDR");
+    }
+    const signedTx = TransactionBuilder.fromXDR(signedXdr.trim(), networkPassphrase);
+    if (bytesToHex(signedTx.hash()) !== txHash) {
+      throw new Error("External wallet mutated transaction hash; broadcast aborted");
+    }
+    if (!Array.isArray(signedTx.signatures) || signedTx.signatures.length === 0) {
+      throw new Error("External wallet returned an unsigned transaction envelope");
+    }
+    txToSubmit = signedTx;
+  }
 
   let sendRes;
   try {

@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "spike:testnet": "node scripts/testnet-spike.mjs",
+    "canary:testnet": "node scripts/mainnet-canary.mjs --network testnet",
     "test:sdk": "node --test packages/sdk/test/*.test.mjs",
     "typecheck:sdk": "tsc --noEmit -p packages/sdk/tsconfig.typecheck.json",
     "dev:web": "npm --workspace @mux204/web run dev",

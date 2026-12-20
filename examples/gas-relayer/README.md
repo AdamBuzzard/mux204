@@ -12,13 +12,18 @@ Under Stellar Protocol 30 (`CAP-0087`), `ML-DSA` authorization runs inside `mux2
 
 ## Deploy
 
+Keep your production `wrangler.toml` (with your private `ALLOWED_VAULT_IDS` and account ID) outside the git repo:
+
 ```bash
-cp wrangler.toml.example wrangler.toml
-# Edit ALLOWED_VAULT_IDS and STELLAR_RPC_URL
-npx wrangler secret put FEE_PAYER_SECRET
-npx wrangler secret put RELAYER_AUTH_TOKEN
-npx wrangler deploy
+mkdir -p "$HOME/.config/mux204/relayer" && chmod 700 "$HOME/.config/mux204/relayer"
+cp wrangler.toml.example "$HOME/.config/mux204/relayer/wrangler.toml"
+# Edit main path, ALLOWED_VAULT_IDS, and comma-separated STELLAR_RPC_URL failover endpoints
+npx wrangler secret put FEE_PAYER_SECRET --config "$HOME/.config/mux204/relayer/wrangler.toml"
+npx wrangler secret put RELAYER_AUTH_TOKEN --config "$HOME/.config/mux204/relayer/wrangler.toml"
+npx wrangler deploy --config "$HOME/.config/mux204/relayer/wrangler.toml"
 ```
+
+`STELLAR_RPC_URL` accepts a single URL or a comma-separated list (for example `https://rpc.lightsail.network,https://mainnet.sorobanrpc.com`); the Worker fails over automatically on network errors, timeouts, non-2xx HTTP responses, or upstream JSON-RPC transport errors.
 
 ## Use With `vault-ops`
 

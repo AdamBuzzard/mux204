@@ -8,3 +8,5 @@ dist/
 .stellar/
 .DS_Store
 test_snapshots/
+wrangler.toml
+.wrangler/

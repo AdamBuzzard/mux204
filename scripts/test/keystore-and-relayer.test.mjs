@@ -390,3 +390,46 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
     /sourceAccount/,
   );
 });
+
+test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on HTTP 503", async () => {
+  const relayerKp = Keypair.random();
+  const relayerPub = relayerKp.publicKey();
+  const env = {
+    FEE_PAYER_SECRET: relayerKp.secret(),
+    RELAYER_AUTH_TOKEN: "failover-token",
+    STELLAR_NETWORK: "testnet",
+    STELLAR_RPC_URL: "https://rpc-primary.invalid, https://rpc-backup.invalid",
+    ALLOWED_VAULT_IDS: TEST_VAULT_ID,
+    MAX_TOTAL_FEE_STROOPS: "200000",
+  };
+
+  const calledUrls = [];
+  const mockFetch = async (url) => {
+    calledUrls.push(url);
+    if (url === "https://rpc-primary.invalid") {
+      return new Response("Service Unavailable", { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { status: "PENDING" } }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+  const handler = createRelayerHandler(mockFetch);
+  const okTx = buildVaultInvokeTx(relayerPub);
+  const res = await handler(
+    new Request("https://relayer.test/relay", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer failover-token",
+      },
+      body: JSON.stringify({ txXdr: okTx.toXDR("base64") }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.status, "PENDING");
+  assert.equal(json.txHash, bytesToHex(okTx.hash()));
+  assert.deepEqual(calledUrls, ["https://rpc-primary.invalid", "https://rpc-backup.invalid"]);
+});

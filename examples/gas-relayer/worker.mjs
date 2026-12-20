@@ -37,6 +37,13 @@ function parseAllowlist(raw) {
   );
 }
 
+function parseRpcUrls(raw) {
+  return String(raw ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function resolveNetworkPassphrase(rawNetwork) {
   const net = String(rawNetwork ?? "mainnet").trim().toLowerCase();
   if (net === "testnet") return { network: "testnet", networkPassphrase: Networks.TESTNET };
@@ -168,8 +175,8 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       if (!secret) {
         return jsonResponse({ error: "Relayer FEE_PAYER_SECRET is not configured" }, 500);
       }
-      const rpcUrl = String(env?.STELLAR_RPC_URL ?? "").trim();
-      if (!rpcUrl) {
+      const rpcUrls = parseRpcUrls(env?.STELLAR_RPC_URL);
+      if (rpcUrls.length === 0) {
         return jsonResponse({ error: "Relayer STELLAR_RPC_URL is not configured" }, 500);
       }
       const { network, networkPassphrase } = resolveNetworkPassphrase(env?.STELLAR_NETWORK);
@@ -221,24 +228,39 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       validated.tx.sign(relayerKp);
       const signedXdr = validated.tx.toXDR("base64");
 
-      const rpcRes = await fetchImpl(rpcUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "sendTransaction",
-          params: { transaction: signedXdr },
-        }),
-      });
-      if (!rpcRes.ok) {
-        return jsonResponse({ error: `Upstream RPC HTTP ${rpcRes.status}` }, 502);
+      let result = null;
+      let lastUpstreamErr = "Upstream RPC error";
+      for (const rpcUrl of rpcUrls) {
+        try {
+          const rpcRes = await fetchImpl(rpcUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "sendTransaction",
+              params: { transaction: signedXdr },
+            }),
+            signal: AbortSignal.timeout(20_000),
+          });
+          if (!rpcRes.ok) {
+            lastUpstreamErr = `Upstream RPC HTTP ${rpcRes.status}`;
+            continue;
+          }
+          const rpcJson = await rpcRes.json();
+          if (rpcJson?.error) {
+            lastUpstreamErr = rpcJson.error.message || "Upstream RPC error";
+            continue;
+          }
+          result = rpcJson?.result ?? {};
+          break;
+        } catch (err) {
+          lastUpstreamErr = err instanceof Error ? err.message : String(err);
+        }
       }
-      const rpcJson = await rpcRes.json();
-      if (rpcJson?.error) {
-        return jsonResponse({ error: rpcJson.error.message || "Upstream RPC error" }, 502);
+      if (result === null) {
+        return jsonResponse({ error: lastUpstreamErr }, 502);
       }
-      const result = rpcJson?.result ?? {};
       return jsonResponse({
         status: result.status || "UNKNOWN",
         txHash: validated.txHash,

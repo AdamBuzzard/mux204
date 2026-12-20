@@ -1,20 +1,30 @@
 import "./styles/main.css";
+import { StrKey } from "@stellar/stellar-sdk";
 import { encodeMuxedContractAddress } from "@mux204/sdk";
 import { renderSplitDiffBoxHtml } from "./components/diff-box.js";
-import { renderPinnedProofHtml } from "./components/telemetry-table.js";
+import { parseMuxIdList, renderVaultMonitorHtml } from "./components/vault-monitor.js";
 import { renderWRibbonHtml } from "./components/w-ribbon.js";
 import {
+  MAINNET_USDC_SAC_ID,
+  MAINNET_XLM_SAC_ID,
   MAX_TX_BYTES,
   MAX_TX_CPU,
+  PINNED_MAINNET_CANARY,
+  PINNED_TUSD_SAC_ID,
   PINNED_VAULT_ID,
   PINNED_W_1042,
+  TESTNET_USDC_SAC_ID,
+  TESTNET_XLM_SAC_ID,
   explorerContractUrl,
   explorerTxUrl,
 } from "./lib/constants.js";
 import { escapeHtml, formatInt, formatPct, formatStroops, shortStr } from "./lib/format.js";
 import {
+  createMainnetServer,
   createTestnetServer,
+  inspectAnyVaultSnapshot,
   launchEphemeralTreasury,
+  readMainnetHealthSnapshot,
   readVaultMetricsSnapshot,
   runClassicalEd25519OperatorPayout,
   runClawbackAndReconcile,
@@ -31,9 +41,24 @@ import {
 } from "./lib/stellar-client.js";
 
 const server = createTestnetServer();
+const mainnetServer = createMainnetServer();
 
 const appState = {
+  monitorMode: "testnet",
   pinnedSnapshot: null,
+  mainnetHealth: null,
+  mainnetCanarySnapshot: null,
+  mainnetRefreshInFlight: false,
+  inspectForm: {
+    network: "mainnet",
+    vaultId: "",
+    muxIds: "1042, 2001",
+    extraAsset: "",
+    extraSymbol: "",
+  },
+  inspectSnapshot: null,
+  inspectError: null,
+  inspectLoading: false,
   session: null,
   busyAction: null,
   launchMessage: "",
@@ -325,17 +350,134 @@ function renderHeroLaunchCard() {
   }
 }
 
+function buildInspectBookmarkUrl() {
+  const f = appState.inspectForm;
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.searchParams.set("mode", "inspect");
+  url.searchParams.set("network", f.network === "testnet" ? "testnet" : "mainnet");
+  const vaultId = f.vaultId.trim();
+  if (vaultId) url.searchParams.set("vault", vaultId);
+  const muxIds = f.muxIds.trim();
+  if (muxIds) url.searchParams.set("mux", muxIds);
+  const extraAsset = f.extraAsset.trim();
+  if (extraAsset) url.searchParams.set("asset", extraAsset);
+  const extraSymbol = f.extraSymbol.trim();
+  if (extraSymbol) url.searchParams.set("symbol", extraSymbol);
+  return url;
+}
+
+function selectMonitorMode(nextMode, { moveFocus = false } = {}) {
+  const valid = nextMode === "mainnet" || nextMode === "inspect" ? nextMode : "testnet";
+  appState.monitorMode = valid;
+  renderPinnedSection();
+  if (moveFocus) {
+    document.getElementById(`monitor-tab-${valid}`)?.focus();
+  }
+  if (valid === "mainnet" && !appState.mainnetHealth && !appState.mainnetRefreshInFlight) {
+    loadMainnetStatus();
+  }
+  if (valid === "testnet" && !appState.pinnedSnapshot && !appState.pinnedRefreshInFlight) {
+    loadPinnedSnapshot();
+  }
+}
+
 function renderPinnedSection() {
   const el = document.getElementById("pinned-proof-section");
   if (!el) return;
-  el.innerHTML = renderPinnedProofHtml(appState.pinnedSnapshot);
+  el.innerHTML = renderVaultMonitorHtml(appState);
   if (appState.pinnedSnapshot) {
     updateLiveLedgerClock(
       appState.pinnedSnapshot.latestLedgerSeq,
       appState.pinnedSnapshot.closeTimeMs,
     );
   }
+  wireCopyButtons(el);
+
+  const tablist = el.querySelector("#monitor-mode-tablist");
+  const modeTabs = tablist ? Array.from(tablist.querySelectorAll("[data-monitor-mode]")) : [];
+  modeTabs.forEach((btn) => {
+    btn.addEventListener("click", () => selectMonitorMode(btn.getAttribute("data-monitor-mode")));
+  });
+  tablist?.addEventListener("keydown", (evt) => {
+    const idx = modeTabs.indexOf(document.activeElement);
+    if (idx === -1) return;
+    let nextIdx = null;
+    if (evt.key === "ArrowRight") nextIdx = (idx + 1) % modeTabs.length;
+    else if (evt.key === "ArrowLeft") nextIdx = (idx - 1 + modeTabs.length) % modeTabs.length;
+    else if (evt.key === "Home") nextIdx = 0;
+    else if (evt.key === "End") nextIdx = modeTabs.length - 1;
+    if (nextIdx !== null) {
+      evt.preventDefault();
+      selectMonitorMode(modeTabs[nextIdx].getAttribute("data-monitor-mode"), { moveFocus: true });
+    }
+  });
+
   document.getElementById("btn-refresh-pinned")?.addEventListener("click", loadPinnedSnapshot);
+  document.getElementById("btn-refresh-mainnet")?.addEventListener("click", loadMainnetStatus);
+  document.getElementById("btn-jump-inspect-mainnet")?.addEventListener("click", () => {
+    appState.inspectForm.network = "mainnet";
+    if (PINNED_MAINNET_CANARY.vaultId) {
+      appState.inspectForm.vaultId = PINNED_MAINNET_CANARY.vaultId;
+    }
+    selectMonitorMode("inspect");
+    if (PINNED_MAINNET_CANARY.vaultId) {
+      loadInspectedVault();
+    }
+  });
+
+  const networkSel = document.getElementById("inspect-network");
+  const vaultInp = document.getElementById("inspect-vault-id");
+  const muxInp = document.getElementById("inspect-mux-ids");
+  const assetInp = document.getElementById("inspect-extra-asset");
+  const symbolInp = document.getElementById("inspect-extra-symbol");
+
+  networkSel?.addEventListener("change", () => {
+    appState.inspectForm.network = networkSel.value === "testnet" ? "testnet" : "mainnet";
+  });
+  vaultInp?.addEventListener("input", () => {
+    appState.inspectForm.vaultId = vaultInp.value;
+  });
+  muxInp?.addEventListener("input", () => {
+    appState.inspectForm.muxIds = muxInp.value;
+  });
+  assetInp?.addEventListener("input", () => {
+    appState.inspectForm.extraAsset = assetInp.value;
+  });
+  symbolInp?.addEventListener("input", () => {
+    appState.inspectForm.extraSymbol = symbolInp.value;
+  });
+
+  document.getElementById("vault-inspect-form")?.addEventListener("submit", (evt) => {
+    evt.preventDefault();
+    loadInspectedVault();
+  });
+
+  document.getElementById("btn-copy-monitor-link")?.addEventListener("click", async (evt) => {
+    const btn = evt.currentTarget;
+    const original = btn.textContent;
+    const urlStr = buildInspectBookmarkUrl().toString();
+    try {
+      await navigator.clipboard.writeText(urlStr);
+      btn.textContent = "Link Copied ✓";
+    } catch {
+      btn.textContent = "Clipboard unavailable";
+    }
+    setTimeout(() => {
+      btn.textContent = original;
+    }, 1500);
+  });
+
+  document.getElementById("btn-load-pinned-preset")?.addEventListener("click", () => {
+    appState.inspectForm = {
+      network: "testnet",
+      vaultId: PINNED_VAULT_ID,
+      muxIds: "1042",
+      extraAsset: PINNED_TUSD_SAC_ID,
+      extraSymbol: "TUSD",
+    };
+    loadInspectedVault();
+  });
 }
 
 function renderRailContent() {
@@ -936,7 +1078,14 @@ async function loadPinnedSnapshot() {
   appState.pinnedRefreshInFlight = true;
   try {
     appState.pinnedSnapshot = await readVaultMetricsSnapshot(server);
-    renderPinnedSection();
+    if (appState.monitorMode === "testnet") {
+      renderPinnedSection();
+    } else if (appState.pinnedSnapshot) {
+      updateLiveLedgerClock(
+        appState.pinnedSnapshot.latestLedgerSeq,
+        appState.pinnedSnapshot.closeTimeMs,
+      );
+    }
   } catch (err) {
     addReceipt({
       title: "Read-only RPC refresh error",
@@ -947,6 +1096,142 @@ async function loadPinnedSnapshot() {
   } finally {
     appState.pinnedRefreshInFlight = false;
   }
+}
+
+async function loadMainnetStatus() {
+  if (appState.mainnetRefreshInFlight) return;
+  appState.mainnetRefreshInFlight = true;
+  if (appState.monitorMode === "mainnet") {
+    renderPinnedSection();
+  }
+  try {
+    const [health, canarySnap] = await Promise.all([
+      readMainnetHealthSnapshot(mainnetServer),
+      PINNED_MAINNET_CANARY.vaultId
+        ? inspectAnyVaultSnapshot(mainnetServer, {
+            network: "mainnet",
+            vaultId: PINNED_MAINNET_CANARY.vaultId,
+            assets: [
+              { symbol: "XLM", sacId: PINNED_MAINNET_CANARY.xlmSacId },
+              { symbol: "USDC", sacId: PINNED_MAINNET_CANARY.usdcSacId },
+            ],
+            muxIds: [1042n, 2001n],
+          })
+        : Promise.resolve(null),
+    ]);
+    appState.mainnetHealth = health;
+    appState.mainnetCanarySnapshot = canarySnap;
+  } catch (err) {
+    addReceipt({
+      title: "Read-only Mainnet RPC error",
+      statusLabel: "✕ RPC ERROR",
+      tone: "crimson",
+      summary: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    appState.mainnetRefreshInFlight = false;
+    if (appState.monitorMode === "mainnet") {
+      renderPinnedSection();
+    }
+  }
+}
+
+async function loadInspectedVault() {
+  if (appState.inspectLoading) return;
+  const f = appState.inspectForm;
+  const network = f.network === "testnet" ? "testnet" : "mainnet";
+  const vaultId = f.vaultId.trim();
+  appState.inspectError = null;
+  appState.inspectLoading = true;
+  renderPinnedSection();
+  try {
+    const muxIds = parseMuxIdList(f.muxIds);
+    const assets =
+      network === "mainnet"
+        ? [
+            { symbol: "XLM", sacId: MAINNET_XLM_SAC_ID },
+            { symbol: "USDC", sacId: MAINNET_USDC_SAC_ID },
+          ]
+        : [
+            { symbol: "XLM", sacId: TESTNET_XLM_SAC_ID },
+            { symbol: "USDC", sacId: TESTNET_USDC_SAC_ID },
+          ];
+    const extraAsset = f.extraAsset.trim();
+    if (extraAsset) {
+      if (!StrKey.isValidContract(extraAsset)) {
+        throw new Error("Extra SAC contract ID must be a valid 56-character C... StrKey.");
+      }
+      if (!assets.some((a) => a.sacId === extraAsset)) {
+        assets.push({
+          symbol: (f.extraSymbol.trim() || "CUSTOM").slice(0, 12),
+          sacId: extraAsset,
+        });
+      }
+    }
+    const targetServer = network === "mainnet" ? mainnetServer : server;
+    const snap = await inspectAnyVaultSnapshot(targetServer, {
+      network,
+      vaultId,
+      assets,
+      muxIds,
+    });
+    appState.inspectSnapshot = snap;
+    appState.inspectError = null;
+    updateLiveLedgerClock(snap.latestLedgerSeq, snap.closeTimeMs);
+    try {
+      window.history.replaceState(null, "", buildInspectBookmarkUrl().toString());
+    } catch {
+      // Ignore history API restrictions in embedded frames.
+    }
+  } catch (err) {
+    appState.inspectError = err instanceof Error ? err.message : String(err);
+  } finally {
+    appState.inspectLoading = false;
+    if (appState.monitorMode === "inspect") {
+      renderPinnedSection();
+    }
+  }
+}
+
+function hydrateMonitorFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mode = (params.get("mode") || "").toLowerCase();
+    const network = (params.get("network") || "").toLowerCase();
+    const vault = (params.get("vault") || "").trim();
+    const mux = (params.get("mux") || "").trim();
+    const asset = (params.get("asset") || "").trim();
+    const symbol = (params.get("symbol") || "").trim();
+
+    if (network === "mainnet" || network === "testnet") {
+      appState.inspectForm.network = network;
+    }
+    if (mux) {
+      appState.inspectForm.muxIds = mux;
+    }
+    if (asset) {
+      appState.inspectForm.extraAsset = asset;
+    }
+    if (symbol) {
+      appState.inspectForm.extraSymbol = symbol;
+    }
+
+    if (vault && StrKey.isValidContract(vault)) {
+      appState.inspectForm.vaultId = vault;
+      appState.monitorMode = "inspect";
+      return { autoInspect: true, autoMainnet: false };
+    }
+    if (mode === "mainnet") {
+      appState.monitorMode = "mainnet";
+      return { autoInspect: false, autoMainnet: true };
+    }
+    if (mode === "inspect") {
+      appState.monitorMode = "inspect";
+    }
+  } catch {
+    // Ignore malformed query strings.
+  }
+  return { autoInspect: false, autoMainnet: false };
 }
 
 async function handleLaunchSession() {
@@ -1334,6 +1619,13 @@ window.addEventListener("pagehide", (evt) => {
   }
 });
 document.getElementById("btn-launch-session")?.addEventListener("click", handleLaunchSession);
+const bootMonitor = hydrateMonitorFromUrl();
 renderPinnedSection();
 renderAll();
-loadPinnedSnapshot();
+if (bootMonitor.autoInspect) {
+  loadInspectedVault();
+} else if (bootMonitor.autoMainnet) {
+  loadMainnetStatus();
+} else {
+  loadPinnedSnapshot();
+}

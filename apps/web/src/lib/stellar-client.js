@@ -43,11 +43,16 @@ import {
 } from "@mux204/sdk";
 import {
   FRIENDBOT_URL,
+  MAINNET_RPC_URLS,
+  MAINNET_USDC_SAC_ID,
+  MAINNET_XLM_SAC_ID,
   PINNED_TUSD_SAC_ID,
   PINNED_VAULT_ID,
   PINNED_WASM_SHA256,
   PINNED_XLM_SAC_ID,
   TESTNET_RPC_URLS,
+  TESTNET_USDC_SAC_ID,
+  TESTNET_XLM_SAC_ID,
 } from "./constants.js";
 
 const NETWORK = Networks.TESTNET;
@@ -62,6 +67,10 @@ const scAddr = (s) => Address.fromString(s).toScVal();
 
 export function createTestnetServer() {
   return createFailoverRpcServer(TESTNET_RPC_URLS, { timeout: 20_000 });
+}
+
+export function createMainnetServer() {
+  return createFailoverRpcServer(MAINNET_RPC_URLS, { timeout: 20_000 });
 }
 
 async function sleep(ms) {
@@ -130,12 +139,18 @@ async function fundAccountWithRetry(publicKey, onAttempt) {
   }
 }
 
-export async function queryReadOnly(server, contractId, method, args = []) {
+export async function queryReadOnly(
+  server,
+  contractId,
+  method,
+  args = [],
+  networkPassphrase = NETWORK,
+) {
   const contract = new Contract(contractId);
   const dummy = new Account(READONLY_DUMMY_ACCOUNT, "0");
   const tx = new TransactionBuilder(dummy, {
     fee: BASE_FEE,
-    networkPassphrase: NETWORK,
+    networkPassphrase,
   })
     .addOperation(contract.call(method, ...args))
     .setTimeout(30)
@@ -146,6 +161,24 @@ export async function queryReadOnly(server, contractId, method, args = []) {
     throw new Error(`Read-only ${method} failed: ${sim.error}`);
   }
   return scValToNative(sim.result.retval);
+}
+
+async function readContractInstanceMeta(server, vaultId, latestLedgerSeq) {
+  try {
+    const res = await server.getLedgerEntries(new Contract(vaultId).getFootprint());
+    const entry = res?.entries?.[0];
+    const exec = entry?.val?.contractData?.val?.instance?.executable;
+    const wasmHashHex = exec?.wasmHash ? bytesToHex(Uint8Array.from(exec.wasmHash.value)) : null;
+    const liveUntilLedgerSeq =
+      entry?.liveUntilLedgerSeq != null ? Number(entry.liveUntilLedgerSeq) : null;
+    const ttlLedgers =
+      liveUntilLedgerSeq != null && latestLedgerSeq != null
+        ? Math.max(0, liveUntilLedgerSeq - Number(latestLedgerSeq))
+        : null;
+    return { wasmHashHex, liveUntilLedgerSeq, ttlLedgers };
+  } catch {
+    return { wasmHashHex: null, liveUntilLedgerSeq: null, ttlLedgers: null };
+  }
 }
 
 export async function fetchCloseTimeMsForLedger(server, ledgerSeq) {
@@ -197,6 +230,8 @@ export async function readVaultMetricsSnapshot(
     server.getLatestLedger(),
   ]);
 
+  const instanceMeta = await readContractInstanceMeta(server, vaultId, latestLedger.sequence);
+
   let cap88 = null;
   if (latestLedger?.headerXdr) {
     try {
@@ -221,6 +256,11 @@ export async function readVaultMetricsSnapshot(
     signerEpoch: Number(signerEpoch ?? 0),
     sovereignCount: Number(sovereignCount ?? 0),
     upgradesFrozen: Boolean(upgradesFrozen),
+    wasmHashHex: instanceMeta.wasmHashHex,
+    matchesPinnedWasm:
+      instanceMeta.wasmHashHex != null ? instanceMeta.wasmHashHex === PINNED_WASM_SHA256 : null,
+    liveUntilLedgerSeq: instanceMeta.liveUntilLedgerSeq,
+    ttlLedgers: instanceMeta.ttlLedgers,
     subXlm1042: BigInt(subXlm1042 ?? 0),
     subTusd1042: BigInt(subTusd1042 ?? 0),
     allocXlm: allocXlmBi,
@@ -232,6 +272,177 @@ export async function readVaultMetricsSnapshot(
     latestLedgerSeq: Number(latestLedger.sequence),
     closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
     hasMillisecondPrecision: cap88?.hasMillisecondPrecision ?? false,
+  };
+}
+
+export async function readMainnetHealthSnapshot(mainnetServer) {
+  const latest = await mainnetServer.getLatestLedger();
+  let cap88 = null;
+  if (latest?.headerXdr) {
+    try {
+      cap88 = extractCloseTimeMs(latest.headerXdr);
+    } catch {
+      cap88 = null;
+    }
+  }
+  if (!cap88) {
+    cap88 = await fetchCloseTimeMsForLedger(mainnetServer, latest.sequence);
+  }
+  return {
+    latestLedgerSeq: Number(latest.sequence),
+    protocolVersion: Number(latest.protocolVersion ?? 0),
+    closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
+    hasMillisecondPrecision: cap88?.hasMillisecondPrecision ?? false,
+  };
+}
+
+export async function inspectAnyVaultSnapshot(
+  targetServer,
+  { network = "mainnet", vaultId, assets = [], muxIds = [1042n, 2001n] } = {},
+) {
+  const cleanVaultId = String(vaultId ?? "").trim();
+  if (!StrKey.isValidContract(cleanVaultId)) {
+    throw new Error("Enter a valid Soroban vault contract ID (56-character C... StrKey).");
+  }
+  const normalizedNetwork = network === "testnet" ? "testnet" : "mainnet";
+  const networkPassphrase = normalizedNetwork === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
+
+  const defaultAssets =
+    normalizedNetwork === "mainnet"
+      ? [
+          { symbol: "XLM", sacId: MAINNET_XLM_SAC_ID },
+          { symbol: "USDC", sacId: MAINNET_USDC_SAC_ID },
+        ]
+      : [
+          { symbol: "XLM", sacId: TESTNET_XLM_SAC_ID },
+          { symbol: "USDC", sacId: TESTNET_USDC_SAC_ID },
+        ];
+  const assetList = assets.length > 0 ? assets : defaultAssets;
+
+  const seenMux = new Set();
+  const normalizedMuxIds = [];
+  for (const raw of muxIds) {
+    const id = typeof raw === "bigint" ? raw : BigInt(raw);
+    if (seenMux.has(id.toString())) continue;
+    seenMux.add(id.toString());
+    normalizedMuxIds.push(id);
+    if (normalizedMuxIds.length >= 16) break;
+  }
+
+  const [pqOnlyMode, signerEpoch, sovereignCount, upgradesFrozen, latestLedger] = await Promise.all([
+    queryReadOnly(targetServer, cleanVaultId, "pq_only_mode", [], networkPassphrase),
+    queryReadOnly(targetServer, cleanVaultId, "signer_epoch", [], networkPassphrase),
+    queryReadOnly(targetServer, cleanVaultId, "sovereign_count", [], networkPassphrase),
+    queryReadOnly(targetServer, cleanVaultId, "upgrades_frozen", [], networkPassphrase),
+    targetServer.getLatestLedger(),
+  ]);
+
+  const instanceMeta = await readContractInstanceMeta(
+    targetServer,
+    cleanVaultId,
+    latestLedger.sequence,
+  );
+
+  let cap88 = null;
+  if (latestLedger?.headerXdr) {
+    try {
+      cap88 = extractCloseTimeMs(latestLedger.headerXdr);
+    } catch {
+      cap88 = null;
+    }
+  }
+  if (!cap88) {
+    cap88 = await fetchCloseTimeMsForLedger(targetServer, latestLedger.sequence);
+  }
+
+  const assetResults = await Promise.all(
+    assetList.map(async (asset) => {
+      const symbol = String(asset.symbol || "TOKEN").trim().slice(0, 12);
+      const sacId = String(asset.sacId || "").trim();
+      if (!StrKey.isValidContract(sacId)) {
+        return { symbol, sacId, error: "Invalid C... SAC contract ID." };
+      }
+      const settled = await Promise.allSettled([
+        queryReadOnly(targetServer, cleanVaultId, "total_allocated", [scAddr(sacId)], networkPassphrase),
+        queryReadOnly(
+          targetServer,
+          cleanVaultId,
+          "unallocated_balance",
+          [scAddr(sacId)],
+          networkPassphrase,
+        ),
+        queryReadOnly(targetServer, sacId, "balance", [scAddr(cleanVaultId)], networkPassphrase),
+      ]);
+      const failure = settled.find((r) => r.status === "rejected");
+      if (failure) {
+        return {
+          symbol,
+          sacId,
+          error: failure.reason instanceof Error ? failure.reason.message : String(failure.reason),
+        };
+      }
+      const totalAllocated = BigInt(settled[0].value ?? 0);
+      const unallocated = BigInt(settled[1].value ?? 0);
+      const sacBalance = BigInt(settled[2].value ?? 0);
+      return {
+        symbol,
+        sacId,
+        sacBalance,
+        totalAllocated,
+        unallocated,
+        delta: sacBalance - totalAllocated,
+        error: null,
+      };
+    }),
+  );
+
+  const validAssets = assetResults.filter((a) => !a.error);
+
+  const buckets = await Promise.all(
+    normalizedMuxIds.map(async (muxId) => {
+      const wAddress = encodeMuxedContractAddress(cleanVaultId, muxId);
+      const entries = await Promise.all(
+        validAssets.map(async (a) => {
+          try {
+            const val = await queryReadOnly(
+              targetServer,
+              cleanVaultId,
+              "sub_balance",
+              [scU64(muxId), scAddr(a.sacId)],
+              networkPassphrase,
+            );
+            return [a.sacId, BigInt(val ?? 0)];
+          } catch {
+            return [a.sacId, null];
+          }
+        }),
+      );
+      return {
+        muxId,
+        wAddress,
+        balances: Object.fromEntries(entries),
+      };
+    }),
+  );
+
+  return {
+    network: normalizedNetwork,
+    vaultId: cleanVaultId,
+    pqOnlyMode: Boolean(pqOnlyMode),
+    signerEpoch: Number(signerEpoch ?? 0),
+    sovereignCount: Number(sovereignCount ?? 0),
+    upgradesFrozen: Boolean(upgradesFrozen),
+    wasmHashHex: instanceMeta.wasmHashHex,
+    matchesPinnedWasm:
+      instanceMeta.wasmHashHex != null ? instanceMeta.wasmHashHex === PINNED_WASM_SHA256 : null,
+    liveUntilLedgerSeq: instanceMeta.liveUntilLedgerSeq,
+    ttlLedgers: instanceMeta.ttlLedgers,
+    latestLedgerSeq: Number(latestLedger.sequence),
+    protocolVersion: Number(latestLedger.protocolVersion ?? 0),
+    closeTimeMs: cap88 ? cap88.closeTimeMs.toString() : null,
+    hasMillisecondPrecision: cap88?.hasMillisecondPrecision ?? false,
+    assets: assetResults,
+    buckets,
   };
 }
 

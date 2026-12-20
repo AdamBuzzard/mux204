@@ -9,7 +9,61 @@ import {
 } from "../lib/constants.js";
 import { escapeHtml, formatStroops, shortStr } from "../lib/format.js";
 
-export function renderPinnedProofHtml(snapshot) {
+export function renderProofMatrixTableHtml(rows, { caption, network = "testnet" } = {}) {
+  const networkLabel = network === "mainnet" ? "Mainnet" : "Testnet";
+  const rowsHtml = rows
+    .map((row) => {
+      const badgeClass =
+        row.outcomeTone === "crimson"
+          ? "badge-crimson"
+          : row.outcomeTone === "amber"
+            ? "badge-amber"
+            : "badge-emerald";
+      const symbol = row.outcomeTone === "crimson" ? "✕" : row.outcomeTone === "amber" ? "◆" : "✓";
+      const proofLink = row.txHash
+        ? `<a href="${explorerTxUrl(row.txHash, network)}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+            shortStr(row.txHash, 8, 8),
+          )}</a>${row.note ? `<div class="muted-text">${escapeHtml(row.note)}</div>` : ""}`
+        : `<span class="num">${escapeHtml(row.errorText ?? "")}</span>${
+            row.note ? `<div class="muted-text">${escapeHtml(row.note)}</div>` : ""
+          }`;
+
+      return `
+        <tr class="${row.highlight ? "highlight-row" : ""}">
+          <th scope="row" class="num">#${escapeHtml(row.proof)} — ${escapeHtml(row.action)}</th>
+          <td><span class="badge ${badgeClass}">${symbol} ${escapeHtml(row.outcome)}</span></td>
+          <td class="num">${escapeHtml(row.cpu)}</td>
+          <td class="num">${escapeHtml(row.bytes)}</td>
+          <td class="num">${escapeHtml(row.fee)}</td>
+          <td>${proofLink}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <div tabindex="0" role="region" aria-labelledby="telemetry-caption" class="table-wrapper">
+      <table class="telemetry-table">
+        <caption id="telemetry-caption">${escapeHtml(caption)}</caption>
+        <thead>
+          <tr>
+            <th scope="col">Proof &amp; Cryptographic Path</th>
+            <th scope="col">Outcome</th>
+            <th scope="col">Full-Tx CPU</th>
+            <th scope="col">Envelope Bytes</th>
+            <th scope="col">Fee Charged</th>
+            <th scope="col">${networkLabel} Tx / Error Proof</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+export function renderPinnedProofHtml(snapshot, { embedded = false } = {}) {
   const pqBadge =
     snapshot?.pqOnlyMode === true
       ? `<span class="badge badge-crimson">LOCKED (PQ-Only)</span>`
@@ -41,50 +95,50 @@ export function renderPinnedProofHtml(snapshot) {
       : `TUSD delta: ${formatStroops(snapshot.tusdDelta)}`
     : "sac.balance(self) - total_allocated";
 
-  const rowsHtml = VERIFIED_SPIKE_ROWS.map((row) => {
-    const badgeClass =
-      row.outcomeTone === "crimson"
-        ? "badge-crimson"
-        : row.outcomeTone === "amber"
-          ? "badge-amber"
-          : "badge-emerald";
-    const symbol = row.outcomeTone === "crimson" ? "✕" : row.outcomeTone === "amber" ? "◆" : "✓";
-    const proofLink = row.txHash
-      ? `<a href="${explorerTxUrl(row.txHash)}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
-          shortStr(row.txHash, 8, 8),
-        )}</a>${row.note ? `<div class="muted-text">${escapeHtml(row.note)}</div>` : ""}`
-      : `<span class="num">${escapeHtml(row.errorText ?? "")}</span>${
-          row.note ? `<div class="muted-text">${escapeHtml(row.note)}</div>` : ""
-        }`;
+  const wasmTtlDays =
+    snapshot?.ttlLedgers != null ? Math.floor((snapshot.ttlLedgers * 5) / 86_400) : null;
+  const wasmMetaSuffix =
+    snapshot?.matchesPinnedWasm === true
+      ? ` • ✓ On-Chain Verified${wasmTtlDays != null ? ` (~${wasmTtlDays}d TTL)` : ""}`
+      : snapshot?.matchesPinnedWasm === false
+        ? " • ✕ Hash Mismatch"
+        : "";
 
-    return `
-      <tr class="${row.highlight ? "highlight-row" : ""}">
-        <th scope="row" class="num">#${escapeHtml(row.proof)} — ${escapeHtml(row.action)}</th>
-        <td><span class="badge ${badgeClass}">${symbol} ${escapeHtml(row.outcome)}</span></td>
-        <td class="num">${escapeHtml(row.cpu)}</td>
-        <td class="num">${escapeHtml(row.bytes)}</td>
-        <td class="num">${escapeHtml(row.fee)}</td>
-        <td>${proofLink}</td>
-      </tr>
-    `;
-  }).join("");
-
-  return `
-    <div class="panel-head-row">
-      <div>
+  const headingHtml = embedded
+    ? `<p class="muted-text">
+        Queried directly on Stellar Testnet with zero wallet extension &amp; zero Friendbot calls.
+        Vault:
+        <a href="${explorerContractUrl(PINNED_VAULT_ID, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+          PINNED_VAULT_ID,
+        )}</a>
+        • Deploy TX:
+        <a href="${explorerTxUrl(PINNED_DEPLOY_TX, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+          shortStr(PINNED_DEPLOY_TX, 8, 8),
+        )}</a>
+      </p>`
+    : `<div>
         <h2 id="pinned-heading">Instant &lt;1s Read-Only Proof &amp; Live Protocol 30 Metering</h2>
         <p class="muted-text">
           Queried directly on Stellar Testnet with zero wallet extension &amp; zero Friendbot calls.
           Vault:
-          <a href="${explorerContractUrl(PINNED_VAULT_ID)}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+          <a href="${explorerContractUrl(PINNED_VAULT_ID, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
             PINNED_VAULT_ID,
           )}</a>
           • Deploy TX:
-          <a href="${explorerTxUrl(PINNED_DEPLOY_TX)}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
+          <a href="${explorerTxUrl(PINNED_DEPLOY_TX, "testnet")}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
             shortStr(PINNED_DEPLOY_TX, 8, 8),
           )}</a>
         </p>
-      </div>
+      </div>`;
+
+  const tableHtml = renderProofMatrixTableHtml(VERIFIED_SPIKE_ROWS, {
+    caption: "Hardened Testnet Proof Matrix (CBCEB6UU…QEXTS • Max Cap: 400,000,000 CPU / 132,096 B)",
+    network: "testnet",
+  });
+
+  return `
+    <div class="panel-head-row">
+      ${headingHtml}
       <div class="btn-cluster">
         <button id="btn-refresh-pinned" type="button" class="btn btn-secondary btn-compact">
           Refresh On-Chain State
@@ -120,7 +174,7 @@ export function renderPinnedProofHtml(snapshot) {
           PINNED_WASM_SHA256,
           10,
           8,
-        )}</span>
+        )}${escapeHtml(wasmMetaSuffix)}</span>
       </div>
     </div>
 
@@ -134,25 +188,6 @@ export function renderPinnedProofHtml(snapshot) {
       charged on Testnet.
     </div>
 
-    <div tabindex="0" role="region" aria-labelledby="telemetry-caption" class="table-wrapper">
-      <table class="telemetry-table">
-        <caption id="telemetry-caption">
-          Hardened Testnet Proof Matrix (CBCEB6UU…QEXTS • Max Cap: 400,000,000 CPU / 132,096 B)
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Proof &amp; Cryptographic Path</th>
-            <th scope="col">Outcome</th>
-            <th scope="col">Full-Tx CPU</th>
-            <th scope="col">Envelope Bytes</th>
-            <th scope="col">Fee Charged</th>
-            <th scope="col">Testnet Tx / Error Proof</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-    </div>
+    ${tableHtml}
   `;
 }

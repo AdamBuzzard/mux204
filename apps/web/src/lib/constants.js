@@ -3,8 +3,21 @@ const ENV_RPC_URLS = (import.meta.env?.VITE_STELLAR_RPC_URLS ?? "")
   .map((s) => s.trim())
   .filter(Boolean);
 
+const ENV_MAINNET_RPC_URLS = (import.meta.env?.VITE_STELLAR_MAINNET_RPC_URLS ?? "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+
 export const TESTNET_RPC_URLS =
   ENV_RPC_URLS.length > 0 ? ENV_RPC_URLS : ["https://soroban-testnet.stellar.org"];
+export const MAINNET_RPC_URLS =
+  ENV_MAINNET_RPC_URLS.length > 0
+    ? ENV_MAINNET_RPC_URLS
+    : [
+        "https://mainnet.sorobanrpc.com",
+        "https://rpc.lightsail.network",
+        "https://stellar.api.onfinality.io/public",
+      ];
 export const FRIENDBOT_URL = "https://friendbot.stellar.org";
 
 export const PINNED_VAULT_ID = "CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS";
@@ -14,18 +27,32 @@ export const PINNED_WASM_BYTES = 39753;
 
 export const PINNED_XLM_SAC_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 export const PINNED_TUSD_SAC_ID = "CBWYGDDKPT6AN4GHYWU574QSWCBIXHXWX5KYRIWF2MKSYK55FWRHDATZ";
+export const TESTNET_XLM_SAC_ID = PINNED_XLM_SAC_ID;
+export const TESTNET_USDC_SAC_ID = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+export const MAINNET_XLM_SAC_ID = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
+export const MAINNET_USDC_SAC_ID = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
 export const PINNED_W_1042 =
   "WBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEAAAAAAAAAAECKWYY";
+
+export const PINNED_MAINNET_CANARY = {
+  vaultId: null,
+  deployTx: null,
+  xlmSacId: MAINNET_XLM_SAC_ID,
+  usdcSacId: MAINNET_USDC_SAC_ID,
+  rows: [],
+};
 
 export const MAX_TX_CPU = 400_000_000;
 export const MAX_TX_BYTES = 132_096;
 
-export function explorerTxUrl(hash) {
-  return `https://stellar.expert/explorer/testnet/tx/${encodeURIComponent(hash)}`;
+export function explorerTxUrl(hash, network = "testnet") {
+  const slug = network === "mainnet" ? "public" : "testnet";
+  return `https://stellar.expert/explorer/${slug}/tx/${encodeURIComponent(hash)}`;
 }
 
-export function explorerContractUrl(contractId) {
-  return `https://stellar.expert/explorer/testnet/contract/${encodeURIComponent(contractId)}`;
+export function explorerContractUrl(contractId, network = "testnet") {
+  const slug = network === "mainnet" ? "public" : "testnet";
+  return `https://stellar.expert/explorer/${slug}/contract/${encodeURIComponent(contractId)}`;
 }
 
 export const VERIFIED_SPIKE_ROWS = [

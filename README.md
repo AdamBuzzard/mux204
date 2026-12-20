@@ -120,7 +120,12 @@ All rows below measure **full end-to-end Pass-2 enforcing transactions** (`400,0
 | [`crates/mux204-verifier`](crates/mux204-verifier) | Standalone `no_std` FIPS 204 `ML-DSA` verifier, Hybrid `AND` combinator, `CAP-0088-safe` sliding/per-ledger cap math, & context guards (`#![deny(clippy::unwrap_used)]`). |
 | [`crates/mux204`](crates/mux204) | Core Protocol 30 omnibus treasury contract (`39,753` B compiled WASM), XDR freeze snapshot & `proptest` stateful model. |
 | [`packages/sdk`](packages/sdk) | `@mux204/sdk`: two-pass enforcing simulator, `DiagnosticEvent` XDR error unwrapper, `ML-DSA` keygen/signing, `W...` CAP-0067 allowlist filters, CAP-0088 ms clock decoder, Draft SEP-43 `submitOperations`, & TypeScript definitions. |
-| [`apps/web`](apps/web) | Zero-wallet Vite SPA (`Q-Day Treasury Terminal`) running ephemeral in-browser `ML-DSA-44/65/87` signing against Stellar Testnet. |
+| [`apps/web`](apps/web) | Zero-wallet Vite SPA (`Q-Day Treasury Terminal` + 3-mode read-only Mainnet/Testnet Vault Monitor) running ephemeral in-browser `ML-DSA-44/65/87` signing against Stellar Testnet. |
+
+### Read-Only Vault Monitor & Local Operator CLI
+
+- **Web Monitor (`apps/web`):** Switch between `Testnet Proof (Pinned)`, `Mainnet Canary`, and `Inspect Any Vault (Mainnet / Testnet)` to query `pq_only_mode`, `signer_epoch`, on-chain WASM hash, TTL ledgers, `CAP-0088` ms clocks, solvency invariants, unallocated balances, and `W...` sub-account buckets with zero wallet extensions. Any vault view is bookmarkable via query parameters (`?mode=inspect&network=mainnet&vault=C...&mux=1042,2001`). Mainnet browser views remain strictly read-only.
+- **Local Operator CLI (`scripts/vault-ops.mjs`):** Run `npm run vault:ops -- --help` for local keyfile-backed operations (`status`, `w-address`, `reconcile`, `transfer-sub`, `withdraw`, `set-operator`, `extend-ttl`, and gated `lockdown`). Keyfiles must live outside the repository with POSIX mode `0600`, fee-payer secrets are read solely from environment variables, and secret buffers are zeroized in memory before exit.
 
 ---
 

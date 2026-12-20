@@ -304,6 +304,19 @@ function renderInspectResultsHtml(snap) {
     })
     .join("");
 
+  const isUnverifiedWasm = snap.matchesPinnedWasm !== true;
+  const copyWLabel = isUnverifiedWasm ? "Copy Unverified W..." : "Copy W...";
+  const unverifiedBannerHtml = isUnverifiedWasm
+    ? `
+      <div class="callout callout-crimson" role="alert">
+        <strong>UNVERIFIED WASM — NOT PINNED <code>mux204</code>:</strong>
+        This contract's on-chain bytecode hash does not match the pinned <code>mux204</code>
+        release (<code>${escapeHtml(shortStr(PINNED_WASM_SHA256, 10, 8))}</code>). Do not send
+        funds unless you independently audited this contract.
+      </div>
+    `
+    : "";
+
   const bucketHeadersHtml = validAssets
     .map((a) => `<th scope="col">${escapeHtml(a.symbol)} Balance</th>`)
     .join("");
@@ -328,7 +341,7 @@ function renderInspectResultsHtml(snap) {
                 data-copy-value="${escapeHtml(b.wAddress)}"
                 aria-label="Copy W address for sub-account ${escapeHtml(b.muxId.toString())}"
               >
-                Copy W...
+                ${copyWLabel}
               </button>
             </div>
           </td>
@@ -339,6 +352,7 @@ function renderInspectResultsHtml(snap) {
     .join("");
 
   return `
+    ${unverifiedBannerHtml}
     <div class="kpi-grid">
       <div class="kpi-card">
         <span class="kpi-label">Vault Posture &amp; Epoch</span>

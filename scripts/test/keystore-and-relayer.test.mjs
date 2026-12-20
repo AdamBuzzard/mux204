@@ -82,6 +82,28 @@ test("keystore: scrypt AES-256-GCM round-trip, wrong passphrase, ciphertext tamp
     () => decryptKeystore(swappedVault, "correct-horse-battery"),
     /Failed to decrypt keystore/,
   );
+
+  // Swap AAD-bound public metadata
+  const swappedPublic = structuredClone(ks);
+  swappedPublic.public = { opPq44IdHex: "ffff" };
+  assert.throws(
+    () => decryptKeystore(swappedPublic, "correct-horse-battery"),
+    /Failed to decrypt keystore/,
+  );
+
+  // Reject out-of-bounds / non-power-of-2 scrypt parameters cleanly
+  const badScryptNonPow2 = structuredClone(ks);
+  badScryptNonPow2.kdf.N = 3000;
+  assert.throws(
+    () => decryptKeystore(badScryptNonPow2, "correct-horse-battery"),
+    /Invalid scrypt parameters/,
+  );
+  const badScryptHuge = structuredClone(ks);
+  badScryptHuge.kdf.N = 2_097_152;
+  assert.throws(
+    () => decryptKeystore(badScryptHuge, "correct-horse-battery"),
+    /Invalid scrypt parameters/,
+  );
 });
 
 test("vault-ops keygen-cold: creates encrypted mode-600 ML-DSA-87 keystore and prints only hash", async () => {
@@ -229,12 +251,76 @@ test("vault-ops seal: splits legacy vault JSON, shreds source, enforces role sep
     assert.equal(fs.readFileSync(sealedPayerPath, "utf8").includes(dummyPayer.secret()), false);
     const decPayer = decryptKeystore(JSON.parse(fs.readFileSync(sealedPayerPath, "utf8")), "payer-passphrase-1234");
     assert.equal(decPayer.secretKey, dummyPayer.secret());
+
+    // Incomplete vault JSON missing pq65SecretKeyHex MUST abort without shredding source
+    const incompleteVaultPath = path.join(dir, "incomplete-vault.json");
+    fs.writeFileSync(
+      incompleteVaultPath,
+      JSON.stringify({
+        network: "testnet",
+        vaultContractId: TEST_VAULT_ID,
+        pq44SecretKeyHex: "55".repeat(32),
+        opPq44IdHex: "66".repeat(32),
+        pq65HashHex: "33".repeat(32),
+      }),
+      { mode: 0o600 },
+    );
+    assert.throws(() => {
+      execFileSync(
+        "node",
+        [
+          "scripts/vault-ops.mjs",
+          "seal",
+          "--in",
+          incompleteVaultPath,
+          "--out-dir",
+          path.join(dir, "sealed-incomplete"),
+          "--shred-source",
+        ],
+        {
+          encoding: "utf8",
+          stdio: "pipe",
+          env: {
+            ...process.env,
+            MUX204_OPERATOR_PASSPHRASE: "op-passphrase-1234",
+            MUX204_SOVEREIGN_PASSPHRASE: "sov-passphrase-1234",
+          },
+        },
+      );
+    });
+    assert.equal(fs.existsSync(incompleteVaultPath), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-function buildVaultInvokeTx(relayerPub, { contractId = TEST_VAULT_ID, fee = "50000", auth = [], extraOp = false } = {}) {
+function makeVaultAddrAuthEntry(contractId = TEST_VAULT_ID) {
+  return new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: Address.fromString(contractId).toScAddress(),
+        nonce: xdr.Int64.fromString("1"),
+        signatureExpirationLedger: 999999,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(contractId).toScAddress(),
+          functionName: "pq_only_mode",
+          args: [],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
+}
+
+function buildVaultInvokeTx(
+  relayerPub,
+  { contractId = TEST_VAULT_ID, fee = "50000", auth = [], extraOp = false, infiniteTimeout = false } = {},
+) {
   const acc = new Account(relayerPub, "100");
   const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
     new xdr.InvokeContractArgs({
@@ -251,15 +337,16 @@ function buildVaultInvokeTx(relayerPub, { contractId = TEST_VAULT_ID, fee = "500
   if (extraOp) {
     builder.addOperation(new Contract(contractId).call("signer_epoch"));
   }
-  return builder.setTimeout(60).build();
+  return builder.setTimeout(infiniteTimeout ? 0 : 60).build();
 }
 
-test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, unsigned, and rejects SOURCE_ACCOUNT auth", async () => {
+test("gas-relayer worker: enforces fail-closed Bearer auth, finite bounds, allowlist, fee cap, single-op, unsigned, and strict ADDRESS auth", async () => {
   const relayerKp = Keypair.random();
   const relayerPub = relayerKp.publicKey();
+  const validToken = "secret-bearer-token-0123456789abcdef";
   const env = {
     FEE_PAYER_SECRET: relayerKp.secret(),
-    RELAYER_AUTH_TOKEN: "secret-bearer-token",
+    RELAYER_AUTH_TOKEN: validToken,
     STELLAR_NETWORK: "testnet",
     STELLAR_RPC_URL: "https://mock-rpc.invalid",
     ALLOWED_VAULT_IDS: TEST_VAULT_ID,
@@ -283,7 +370,7 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
   assert.equal(healthJson.relayerPublicKey, relayerPub);
   assert.equal(JSON.stringify(healthJson).includes(relayerKp.secret()), false);
 
-  const postRelay = (txXdr, auth = "Bearer secret-bearer-token") =>
+  const postRelay = (txXdr, auth = `Bearer ${validToken}`, envOverride = env) =>
     handler(
       new Request("https://relayer.test/relay", {
         method: "POST",
@@ -293,16 +380,21 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
         },
         body: JSON.stringify({ txXdr }),
       }),
-      env,
+      envOverride,
     );
 
+  // 0. Missing or short RELAYER_AUTH_TOKEN fails closed with 500
+  const addrAuthEntry = makeVaultAddrAuthEntry(TEST_VAULT_ID);
+  const validTx = buildVaultInvokeTx(relayerPub, { auth: [addrAuthEntry] });
+  assert.equal((await postRelay(validTx.toXDR("base64"), `Bearer ${validToken}`, { ...env, RELAYER_AUTH_TOKEN: "" })).status, 500);
+  assert.equal((await postRelay(validTx.toXDR("base64"), "Bearer short", { ...env, RELAYER_AUTH_TOKEN: "short" })).status, 500);
+
   // 1. Missing/wrong Bearer token -> 401
-  const validTx = buildVaultInvokeTx(relayerPub);
   assert.equal((await postRelay(validTx.toXDR("base64"), "")).status, 401);
   assert.equal((await postRelay(validTx.toXDR("base64"), "Bearer wrong")).status, 401);
 
   // 2. FeeBump transaction -> 400
-  const signedInner = buildVaultInvokeTx(relayerPub);
+  const signedInner = buildVaultInvokeTx(relayerPub, { auth: [addrAuthEntry] });
   signedInner.sign(relayerKp);
   const feeBump = TransactionBuilder.buildFeeBumpTransaction(
     relayerKp,
@@ -313,19 +405,27 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
   assert.equal((await postRelay(feeBump.toXDR("base64"))).status, 400);
 
   // 3. Multi-op transaction -> 400
-  const multiOp = buildVaultInvokeTx(relayerPub, { extraOp: true });
+  const multiOp = buildVaultInvokeTx(relayerPub, { extraOp: true, auth: [addrAuthEntry] });
   assert.equal((await postRelay(multiOp.toXDR("base64"))).status, 400);
 
   // 4. Unallowlisted contract -> 403
-  const badContract = buildVaultInvokeTx(relayerPub, { contractId: OTHER_CONTRACT_ID });
+  const badContract = buildVaultInvokeTx(relayerPub, { contractId: OTHER_CONTRACT_ID, auth: [addrAuthEntry] });
   assert.equal((await postRelay(badContract.toXDR("base64"))).status, 403);
 
   // 5. Pre-signed outer envelope -> 400
   assert.equal((await postRelay(signedInner.toXDR("base64"))).status, 400);
 
   // 6. Fee above cap -> 400
-  const highFee = buildVaultInvokeTx(relayerPub, { fee: "200001" });
+  const highFee = buildVaultInvokeTx(relayerPub, { fee: "200001", auth: [addrAuthEntry] });
   assert.equal((await postRelay(highFee.toXDR("base64"))).status, 400);
+
+  // 6b. Infinite timeout (maxTime = 0) -> 400
+  const infiniteTx = buildVaultInvokeTx(relayerPub, { auth: [addrAuthEntry], infiniteTimeout: true });
+  assert.equal((await postRelay(infiniteTx.toXDR("base64"))).status, 400);
+
+  // 6c. Empty op.auth -> 403
+  const emptyAuthTx = buildVaultInvokeTx(relayerPub, { auth: [] });
+  assert.equal((await postRelay(emptyAuthTx.toXDR("base64"))).status, 403);
 
   // 7. SOURCE_ACCOUNT Soroban authorization attack -> 403
   const sourceAuthEntry = new xdr.SorobanAuthorizationEntry({
@@ -345,29 +445,13 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
   const sourceAuthRes = await postRelay(sourceAuthTx.toXDR("base64"));
   assert.equal(sourceAuthRes.status, 403);
   assert.match((await sourceAuthRes.json()).error, /sorobanCredentialsSourceAccount/);
+
+  // 7b. Non-allowlisted credential address -> 403
+  const foreignAuthTx = buildVaultInvokeTx(relayerPub, { auth: [makeVaultAddrAuthEntry(OTHER_CONTRACT_ID)] });
+  assert.equal((await postRelay(foreignAuthTx.toXDR("base64"))).status, 403);
   assert.equal(rpcCalls, 0);
 
-  // 8. Valid ADDRESS_V2 invoke tx succeeds -> 200 PENDING
-  const addrAuthEntry = new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
-      new xdr.SorobanAddressCredentials({
-        address: Address.fromString(TEST_VAULT_ID).toScAddress(),
-        nonce: xdr.Int64.fromString("1"),
-        signatureExpirationLedger: 999999,
-        signature: xdr.ScVal.scvVoid(),
-      }),
-    ),
-    rootInvocation: new xdr.SorobanAuthorizedInvocation({
-      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-        new xdr.InvokeContractArgs({
-          contractAddress: Address.fromString(TEST_VAULT_ID).toScAddress(),
-          functionName: "pq_only_mode",
-          args: [],
-        }),
-      ),
-      subInvocations: [],
-    }),
-  });
+  // 8. Valid ADDRESS invoke tx succeeds -> 200 PENDING
   const okTx = buildVaultInvokeTx(relayerPub, { auth: [addrAuthEntry] });
   const okRes = await postRelay(okTx.toXDR("base64"));
   assert.equal(okRes.status, 200);
@@ -391,14 +475,15 @@ test("gas-relayer worker: enforces Bearer auth, allowlist, fee cap, single-op, u
   );
 });
 
-test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on HTTP 503", async () => {
+test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on HTTP 503 and TRY_AGAIN_LATER", async () => {
   const relayerKp = Keypair.random();
   const relayerPub = relayerKp.publicKey();
+  const token = "failover-token-0123456789abcdef012345";
   const env = {
     FEE_PAYER_SECRET: relayerKp.secret(),
-    RELAYER_AUTH_TOKEN: "failover-token",
+    RELAYER_AUTH_TOKEN: token,
     STELLAR_NETWORK: "testnet",
-    STELLAR_RPC_URL: "https://rpc-primary.invalid, https://rpc-backup.invalid",
+    STELLAR_RPC_URL: "https://rpc-primary.invalid, https://rpc-retry.invalid, https://rpc-backup.invalid",
     ALLOWED_VAULT_IDS: TEST_VAULT_ID,
     MAX_TOTAL_FEE_STROOPS: "200000",
   };
@@ -409,19 +494,25 @@ test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on H
     if (url === "https://rpc-primary.invalid") {
       return new Response("Service Unavailable", { status: 503 });
     }
+    if (url === "https://rpc-retry.invalid") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { status: "TRY_AGAIN_LATER" } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
     return new Response(
       JSON.stringify({ jsonrpc: "2.0", id: 1, result: { status: "PENDING" } }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
   };
   const handler = createRelayerHandler(mockFetch);
-  const okTx = buildVaultInvokeTx(relayerPub);
+  const okTx = buildVaultInvokeTx(relayerPub, { auth: [makeVaultAddrAuthEntry(TEST_VAULT_ID)] });
   const res = await handler(
     new Request("https://relayer.test/relay", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        authorization: "Bearer failover-token",
+        authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ txXdr: okTx.toXDR("base64") }),
     }),
@@ -431,5 +522,9 @@ test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on H
   const json = await res.json();
   assert.equal(json.status, "PENDING");
   assert.equal(json.txHash, bytesToHex(okTx.hash()));
-  assert.deepEqual(calledUrls, ["https://rpc-primary.invalid", "https://rpc-backup.invalid"]);
+  assert.deepEqual(calledUrls, [
+    "https://rpc-primary.invalid",
+    "https://rpc-retry.invalid",
+    "https://rpc-backup.invalid",
+  ]);
 });

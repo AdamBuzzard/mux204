@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import tty from "node:tty";
 
 export const KEYSTORE_FORMAT = "mux204-keystore-v1";
 
@@ -20,13 +21,48 @@ export const DEFAULT_SCRYPT_PARAMS = Object.freeze({
 });
 
 const SCRYPT_MAXMEM = 256 * 1024 * 1024;
-const MIN_PASSPHRASE_LENGTH = 8;
+const MIN_PASSPHRASE_LENGTH = 12;
+const MIN_SCRYPT_N = 1024;
+const MAX_SCRYPT_N = 1_048_576;
+const MAX_SCRYPT_R = 16;
+const MAX_SCRYPT_P = 8;
 
-function buildAad(role, network, vaultContractId) {
+function canonicalJson(val) {
+  if (val === null || typeof val !== "object") {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const keys = Object.keys(val).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(",")}}`;
+}
+
+function buildAad(role, network, vaultContractId, publicMeta = {}) {
+  const safeMeta = publicMeta && typeof publicMeta === "object" ? publicMeta : {};
+  const pubHash = crypto.createHash("sha256").update(canonicalJson(safeMeta), "utf8").digest("hex");
   return Buffer.from(
-    `${KEYSTORE_FORMAT}:${String(role ?? "")}:${String(network ?? "")}:${String(vaultContractId ?? "")}`,
+    `${KEYSTORE_FORMAT}:${String(role ?? "")}:${String(network ?? "")}:${String(vaultContractId ?? "")}:${pubHash}`,
     "utf8",
   );
+}
+
+function validateScryptParams({ N, r, p, dkLen }) {
+  if (
+    !Number.isInteger(N) ||
+    N < MIN_SCRYPT_N ||
+    N > MAX_SCRYPT_N ||
+    (N & (N - 1)) !== 0 ||
+    !Number.isInteger(r) ||
+    r < 1 ||
+    r > MAX_SCRYPT_R ||
+    !Number.isInteger(p) ||
+    p < 1 ||
+    p > MAX_SCRYPT_P ||
+    dkLen !== 32
+  ) {
+    throw new Error("Invalid scrypt parameters in keystore");
+  }
 }
 
 export function isEncryptedKeystore(obj) {
@@ -67,15 +103,21 @@ export function encryptKeystore({
   const r = Number(kdfParams?.r ?? DEFAULT_SCRYPT_PARAMS.r);
   const p = Number(kdfParams?.p ?? DEFAULT_SCRYPT_PARAMS.p);
   const dkLen = Number(kdfParams?.dkLen ?? DEFAULT_SCRYPT_PARAMS.dkLen);
-  if (dkLen !== 32) {
-    throw new Error(`Unsupported derived key length ${dkLen} (expected 32)`);
-  }
+  validateScryptParams({ N, r, p, dkLen });
 
+  const normalizedPublic = publicMeta && typeof publicMeta === "object" ? publicMeta : {};
   const salt = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
-  const key = crypto.scryptSync(passphrase, salt, dkLen, { N, r, p, maxmem: SCRYPT_MAXMEM });
+  let key;
+  try {
+    key = crypto.scryptSync(passphrase, salt, dkLen, { N, r, p, maxmem: SCRYPT_MAXMEM });
+  } catch (err) {
+    throw new Error(
+      `Failed to derive keystore key: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const plaintext = Buffer.from(JSON.stringify(secretPayload ?? {}), "utf8");
-  const aad = buildAad(role, network, vaultContractId);
+  const aad = buildAad(role, network, vaultContractId, normalizedPublic);
 
   try {
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
@@ -88,7 +130,7 @@ export function encryptKeystore({
       network,
       vaultContractId: String(vaultContractId ?? ""),
       createdAt: new Date().toISOString(),
-      public: publicMeta && typeof publicMeta === "object" ? publicMeta : {},
+      public: normalizedPublic,
       kdf: {
         name: "scrypt",
         salt: salt.toString("base64"),
@@ -128,9 +170,7 @@ export function decryptKeystore(keystoreObj, passphrase) {
   const r = Number(keystoreObj.kdf.r);
   const p = Number(keystoreObj.kdf.p);
   const dkLen = Number(keystoreObj.kdf.dkLen ?? 32);
-  if (!Number.isInteger(N) || N < 1024 || !Number.isInteger(r) || r < 1 || !Number.isInteger(p) || p < 1 || dkLen !== 32) {
-    throw new Error("Invalid scrypt parameters in keystore");
-  }
+  validateScryptParams({ N, r, p, dkLen });
 
   const salt = Buffer.from(String(keystoreObj.kdf.salt ?? ""), "base64");
   const iv = Buffer.from(String(keystoreObj.cipher.iv ?? ""), "base64");
@@ -140,8 +180,18 @@ export function decryptKeystore(keystoreObj, passphrase) {
     throw new Error("Malformed keystore binary fields");
   }
 
-  const key = crypto.scryptSync(passphrase, salt, dkLen, { N, r, p, maxmem: SCRYPT_MAXMEM });
-  const aad = buildAad(keystoreObj.role, keystoreObj.network, keystoreObj.vaultContractId);
+  let key;
+  try {
+    key = crypto.scryptSync(passphrase, salt, dkLen, { N, r, p, maxmem: SCRYPT_MAXMEM });
+  } catch {
+    throw new Error("Failed to derive keystore key (invalid scrypt parameters)");
+  }
+  const aad = buildAad(
+    keystoreObj.role,
+    keystoreObj.network,
+    keystoreObj.vaultContractId,
+    keystoreObj.public,
+  );
   let plaintext = null;
 
   try {
@@ -210,9 +260,16 @@ function readHiddenLine(promptText) {
     if (!process.stdin.isTTY) {
       try {
         fd = fs.openSync("/dev/tty", "r+");
-        stream = fs.createReadStream("", { fd, autoClose: false });
+        stream = new tty.ReadStream(fd);
         openedTty = true;
       } catch {
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // Ignore close errors.
+          }
+        }
         reject(
           new Error(
             "No interactive TTY available for hidden passphrase prompt. Set the keystore passphrase environment variable instead.",
@@ -220,6 +277,23 @@ function readHiddenLine(promptText) {
         );
         return;
       }
+    }
+
+    if (typeof stream.setRawMode !== "function") {
+      if (openedTty && fd !== null) {
+        try {
+          stream.destroy();
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close errors.
+        }
+      }
+      reject(
+        new Error(
+          "Interactive terminal does not support raw mode for hidden passphrase input. Set the keystore passphrase environment variable instead.",
+        ),
+      );
+      return;
     }
 
     const writeOut = (text) => {
@@ -278,9 +352,7 @@ function readHiddenLine(promptText) {
     };
 
     writeOut(promptText);
-    if (typeof stream.setRawMode === "function") {
-      stream.setRawMode(true);
-    }
+    stream.setRawMode(true);
     stream.resume();
     stream.on("data", onData);
   });
@@ -321,24 +393,27 @@ export async function resolvePassphrase({
   return promptHiddenPassphrase(promptLabel, { confirm });
 }
 
-export function writeMode600Json(filePath, obj) {
+function writeJsonAtomic(filePath, obj, mode) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(filePath, `${JSON.stringify(obj, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  fs.chmodSync(filePath, 0o600);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
+  const fd = fs.openSync(tmpPath, "w", mode);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(obj, null, 2)}\n`, "utf8");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.chmodSync(tmpPath, mode);
+  fs.renameSync(tmpPath, filePath);
+}
+
+export function writeMode600Json(filePath, obj) {
+  writeJsonAtomic(filePath, obj, 0o600);
 }
 
 export function writeMode644Json(filePath, obj) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(filePath, `${JSON.stringify(obj, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o644,
-  });
-  fs.chmodSync(filePath, 0o644);
+  writeJsonAtomic(filePath, obj, 0o644);
 }
 
 export function shredFileSync(filePath) {

@@ -1165,8 +1165,14 @@ async function loadInspectedVault() {
         throw new Error("Extra SAC contract ID must be a valid 56-character C... StrKey.");
       }
       if (!assets.some((a) => a.sacId === extraAsset)) {
+        const rawSym = (f.extraSymbol.trim() || "CUSTOM").slice(0, 12);
+        const upperSym = rawSym.toUpperCase();
+        const safeSymbol =
+          upperSym === "XLM" || upperSym === "USDC" || assets.some((a) => a.symbol.toUpperCase() === upperSym)
+            ? "CUSTOM"
+            : rawSym;
         assets.push({
-          symbol: (f.extraSymbol.trim() || "CUSTOM").slice(0, 12),
+          symbol: safeSymbol,
           sacId: extraAsset,
         });
       }
@@ -1201,10 +1207,10 @@ function hydrateMonitorFromUrl() {
     const params = new URLSearchParams(window.location.search);
     const mode = (params.get("mode") || "").toLowerCase();
     const network = (params.get("network") || "").toLowerCase();
-    const vault = (params.get("vault") || "").trim();
-    const mux = (params.get("mux") || "").trim();
-    const asset = (params.get("asset") || "").trim();
-    const symbol = (params.get("symbol") || "").trim();
+    const vault = (params.get("vault") || "").trim().slice(0, 64);
+    const mux = (params.get("mux") || "").trim().slice(0, 256);
+    const asset = (params.get("asset") || "").trim().slice(0, 64);
+    const symbol = (params.get("symbol") || "").trim().slice(0, 12);
 
     if (network === "mainnet" || network === "testnet") {
       appState.inspectForm.network = network;

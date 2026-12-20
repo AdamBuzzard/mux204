@@ -1,13 +1,15 @@
-# Stateless Zero-Trust Fee-Payer Relayer (`mux204`)
+# Least-Privilege Stateless Fee-Payer Relayer (`mux204`)
+
+> **Prototype notice:** Unaudited reference code provided as-is with no SLA; use only with a small dedicated gas-float account.
 
 Under Stellar Protocol 30 (`CAP-0087`), `ML-DSA` authorization runs inside `mux204::__check_auth`, while outer Layer-1 transaction envelopes require a classical Ed25519 fee-payer. This optional Cloudflare Worker keeps that gas-only Ed25519 key off developer laptops and inside a serverless secret store holding only a small XLM float (`5–10 XLM`).
 
 ## Enforced Security Invariants
 
-- **Zero `SOURCE_ACCOUNT` Authorization:** Rejects any `SorobanAuthorizationEntry` with `sorobanCredentialsSourceAccount` so callers can never spend the relayer's gas float inside Soroban.
-- **Vault Contract Allowlist:** Accepts strictly single `invokeContract` operations targeting `ALLOWED_VAULT_IDS`.
-- **Hard Fee Cap & Unsigned Envelope Check:** Rejects `FeeBumpTransaction`, multi-op transactions, pre-signed envelopes, mismatched `sourceAccount`, and fees above `MAX_TOTAL_FEE_STROOPS`.
-- **Optional Bearer Auth:** Set `RELAYER_AUTH_TOKEN` to require `Authorization: Bearer <token>` on `POST /relay` (constant-time comparison). `GET /health` exposes only public metadata.
+- **Zero `SOURCE_ACCOUNT` & Strict Vault Auth Allowlist:** Requires at least one `sorobanCredentialsAddress` authorization entry strictly targeting `ALLOWED_VAULT_IDS` and rejects `sorobanCredentialsSourceAccount`, empty auth arrays, and any unknown credential types so callers can never spend the relayer's gas float inside Soroban.
+- **Vault Contract Allowlist:** Accepts strictly single `invokeContract` operations targeting `ALLOWED_VAULT_IDS` with matching `op.source` (when set).
+- **Hard Fee Cap, Finite Bounds & Unsigned Envelope Check:** Rejects `FeeBumpTransaction`, multi-op transactions, pre-signed envelopes, missing/infinite `timeBounds.maxTime` (> 600s), mismatched `sourceAccount`, and fees above `MAX_TOTAL_FEE_STROOPS`.
+- **Mandatory Bearer Auth (Fail-Closed):** Requires `RELAYER_AUTH_TOKEN` (`>= 32` characters) and validates `Authorization: Bearer <token>` on `POST /relay` using SHA-256 constant-time digest comparison. `GET /health` exposes only public metadata.
 - **Zero Secret Logging:** Secret key buffers are zeroized in `finally` and never printed or returned.
 
 ## Deploy

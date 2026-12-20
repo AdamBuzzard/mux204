@@ -865,10 +865,10 @@ async function invokeWithVaultAuth(
           networkPassphrase,
           baseFee: String(inclusionFeeStroops),
         });
-        recordSubmittedSeq(res.prepared.tx, seqMap);
         if (res.status !== "confirmed") {
           throw new Error(`submitOperations returned status "${res.status}" (txHash=${res.txHash})`);
         }
+        recordSubmittedSeq(res.prepared.tx, seqMap);
         return {
           txHash: res.txHash,
           ledger: res.ledger,
@@ -1197,6 +1197,18 @@ async function handleSeal(opts) {
   if (!StrKey.isValidContract(raw.vaultContractId || "")) {
     throw new Error("Input vault JSON is missing a valid vaultContractId (C...)");
   }
+  if (!raw.pq44SecretKeyHex || !raw.opPq44IdHex) {
+    throw new Error("Input vault JSON is missing required operator secret fields (pq44SecretKeyHex / opPq44IdHex)");
+  }
+  if (!raw.pq65SecretKeyHex || !raw.pq65HashHex) {
+    throw new Error("Input vault JSON is missing required sovereign secret fields (pq65SecretKeyHex / pq65HashHex)");
+  }
+  if (raw.edSovSecretKey) {
+    // Validate classical Ed25519 co-signer seed before writing or shredding.
+    const checkEd = Keypair.fromSecret(raw.edSovSecretKey);
+    if (checkEd._secretSeed instanceof Uint8Array) checkEd._secretSeed.fill(0);
+    if (checkEd._secretKey instanceof Uint8Array) checkEd._secretKey.fill(0);
+  }
   const network = opts.network || (raw.network === "testnet" ? "testnet" : "mainnet");
   const vaultContractId = raw.vaultContractId;
 
@@ -1270,13 +1282,17 @@ async function handleSeal(opts) {
     }),
   );
 
-  // Verify decrypt round-trips BEFORE ever shredding source
+  // Verify decrypt round-trips byte-for-byte BEFORE ever shredding source
   const opCheck = decryptKeystore(JSON.parse(fs.readFileSync(opPath, "utf8")), opPass);
-  if (opCheck.opPq44IdHex !== (raw.opPq44IdHex || "")) {
+  if (opCheck.opPq44IdHex !== raw.opPq44IdHex || opCheck.pq44SecretKeyHex !== raw.pq44SecretKeyHex) {
     throw new Error("Operator keystore verification round-trip failed");
   }
   const sovCheck = decryptKeystore(JSON.parse(fs.readFileSync(sovPath, "utf8")), sovPass);
-  if (sovCheck.pq65HashHex !== (raw.pq65HashHex || "")) {
+  if (
+    sovCheck.pq65HashHex !== raw.pq65HashHex ||
+    sovCheck.pq65SecretKeyHex !== raw.pq65SecretKeyHex ||
+    sovCheck.edSovSecretKey !== (raw.edSovSecretKey || "")
+  ) {
     throw new Error("Sovereign keystore verification round-trip failed");
   }
 
@@ -1299,7 +1315,10 @@ async function handleSeal(opts) {
       }),
     );
     const coldCheck = decryptKeystore(JSON.parse(fs.readFileSync(coldPath, "utf8")), coldPass);
-    if (coldCheck.cold87HashHex !== (raw.cold87HashHex || "")) {
+    if (
+      coldCheck.cold87HashHex !== (raw.cold87HashHex || "") ||
+      coldCheck.cold87SecretKeyHex !== raw.cold87SecretKeyHex
+    ) {
       throw new Error("Cold keystore verification round-trip failed");
     }
     filesWritten.push(coldPath);
@@ -1372,12 +1391,21 @@ async function handleReconcile(opts, vaultSecrets, secretTracker) {
         : latestLedger - Math.max(1, Math.floor(opts.lookbackLedgers));
     const clampedStart = Math.max(oldestLedger, Math.min(requestedStart, latestLedger));
 
-    const eventsRes = await server.getEvents({
-      startLedger: clampedStart,
-      filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
-      limit: 100,
-    });
-    const parsed = await parseCap67DepositEvents(eventsRes.events ?? [], {
+    const rawEvents = [];
+    let cursor = null;
+    for (let page = 0; page < 10; page++) {
+      const req = {
+        filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
+        limit: 100,
+        ...(cursor ? { cursor } : { startLedger: clampedStart }),
+      };
+      const eventsRes = await server.getEvents(req);
+      const pageEvents = eventsRes.events ?? [];
+      rawEvents.push(...pageEvents);
+      if (pageEvents.length < 100 || !eventsRes.cursor) break;
+      cursor = eventsRes.cursor;
+    }
+    const parsed = await parseCap67DepositEvents(rawEvents, {
       vaultContractId: vaultId,
       allowedSacIds,
     });

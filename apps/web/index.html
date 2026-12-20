@@ -4,14 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        const saved = localStorage.getItem("color-scheme");
-        if (saved === "light" || saved === "dark") {
-          document.querySelector('meta[name="color-scheme"]').content = saved;
-        }
-      } catch {}
-    </script>
+    <script src="./theme-init.js"></script>
     <title>mux204 — Protocol 30 Q-Day Treasury Terminal</title>
     <link
       rel="icon"
@@ -64,7 +57,7 @@
             Protocol 30 ("Bell") • CAP-0084 <code>W...</code> • CAP-0067 Reconciliation • CAP-0087
             FIPS 204 <code>ML-DSA</code> • CAP-0088 ms Ledger Clocks
           </p>
-          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Stellar Testnet</h1>
+          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Stellar Protocol 30</h1>
           <p class="lead">
             Route deposits across unlimited zero-rent <code>W...</code> sub-accounts in one Soroban
             vault, execute Hybrid (<code>Ed25519 + ML-DSA-65</code>) or pure <code>ML-DSA</code>

@@ -45,6 +45,7 @@ import {
   encryptKeystore,
   isEncryptedKeystore,
   resolvePassphrase,
+  shredFileSync,
   writeMode600Json,
   writeMode644Json,
 } from "./lib/keystore.mjs";
@@ -518,7 +519,7 @@ async function pollCap67Deposits(server, { startLedger, vaultContractId, allowed
         vaultContractId,
         allowedSacIds,
       });
-      if (parsed.length >= allowedSacIds.length) {
+      if (allowedSacIds.every((id) => parsed.some((d) => d.sacContractId === id))) {
         return parsed;
       }
     } catch (err) {
@@ -1013,13 +1014,9 @@ async function main() {
         pq44SecretKeyHex: bytesToHex(pq44.secretKey),
         opPq44IdHex: bytesToHex(opPq44Id),
       };
-      fs.mkdirSync(path.dirname(resolvedRecoveryKeyfile), { recursive: true });
-      fs.writeFileSync(resolvedRecoveryKeyfile, JSON.stringify(recoveryPayload, null, 2), {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      fs.chmodSync(resolvedRecoveryKeyfile, 0o600);
-      console.log(`[canary] Saved temp recovery keyfile (mode 0600, auto-deleted at 0 TVL).`);
+      fs.mkdirSync(path.dirname(resolvedRecoveryKeyfile), { recursive: true, mode: 0o700 });
+      writeMode600Json(resolvedRecoveryKeyfile, recoveryPayload);
+      console.log(`[canary] Saved temp recovery keyfile (mode 0600, auto-shredded at 0 TVL).`);
     }
 
     const assets = [{ symbol: "XLM", sacId: xlmSacId, amount: opts.xlmAmount, senderKp: deployerKp }];
@@ -1340,12 +1337,19 @@ async function main() {
     }
 
     if (resolvedRecoveryKeyfile && fs.existsSync(resolvedRecoveryKeyfile)) {
-      fs.unlinkSync(resolvedRecoveryKeyfile);
-      console.log("[canary] Auto-deleted temp recovery keyfile after 0 TVL check.");
+      shredFileSync(resolvedRecoveryKeyfile);
+      console.log("[canary] Auto-shredded temp recovery keyfile after 0 TVL check.");
     }
 
     console.log("[canary] ALL STEPS CONFIRMED • FINAL TVL = 0 EXACT");
     console.log(JSON.stringify(proof, null, 2));
+  } catch (err) {
+    if (resolvedRecoveryKeyfile && fs.existsSync(resolvedRecoveryKeyfile)) {
+      console.error(
+        `[canary][warn] Recovery keyfile retained because 0 TVL was not yet confirmed: ${resolvedRecoveryKeyfile}`,
+      );
+    }
+    throw err;
   } finally {
     zeroizeKeys({ edKeypairs, pqKeypairs });
   }

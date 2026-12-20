@@ -3,7 +3,7 @@ name = "mux204"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Protocol 30 omnibus treasury: CAP-0084 W... sub-accounts and CAP-0087 FIPS 204 ML-DSA custody"
+description = "Protocol 30 omnibus treasury: CAP-0084 W... sub-accounts and CAP-0087 FIPS 204 ML-DSA authorization"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

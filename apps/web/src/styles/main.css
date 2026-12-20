@@ -1173,6 +1173,13 @@ table.monitor-table {
   font-size: 0.875rem;
 }
 
+.callout-crimson {
+  border-color: var(--crimson-border);
+  border-inline-start-color: var(--crimson-border);
+  background: var(--crimson-bg);
+  color: var(--crimson);
+}
+
 /* Grid/Flex minimum-width containment for narrow mobile viewports */
 .main-shell > *,
 .hero-panel > *,

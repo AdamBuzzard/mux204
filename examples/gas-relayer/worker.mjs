@@ -1,6 +1,8 @@
 import { Address, FeeBumpTransaction, Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 
 const DEFAULT_MAX_FEE_STROOPS = 2_500_000;
+const MIN_AUTH_TOKEN_LENGTH = 32;
+const MAX_TX_WINDOW_SECS = 600;
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -12,11 +14,14 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function constantTimeEquals(a, b) {
+async function constantTimeEquals(a, b) {
   const enc = new TextEncoder();
-  const ab = enc.encode(String(a ?? ""));
-  const bb = enc.encode(String(b ?? ""));
-  if (ab.length !== bb.length) return false;
+  const [ah, bh] = await Promise.all([
+    globalThis.crypto.subtle.digest("SHA-256", enc.encode(String(a ?? ""))),
+    globalThis.crypto.subtle.digest("SHA-256", enc.encode(String(b ?? ""))),
+  ]);
+  const ab = new Uint8Array(ah);
+  const bb = new Uint8Array(bh);
   let diff = 0;
   for (let i = 0; i < ab.length; i++) {
     diff |= ab[i] ^ bb[i];
@@ -94,6 +99,15 @@ export function validateRelayTransaction(
     throw new RelayValidationError(403, "Transaction sourceAccount must match relayer public key");
   }
 
+  const maxTime = Number(parsed.timeBounds?.maxTime ?? 0);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  if (!parsed.timeBounds || !Number.isFinite(maxTime) || maxTime <= 0 || maxTime > nowSecs + MAX_TX_WINDOW_SECS) {
+    throw new RelayValidationError(
+      400,
+      `Transaction must specify finite timeBounds.maxTime within ${MAX_TX_WINDOW_SECS}s`,
+    );
+  }
+
   const feeStroops = Number(parsed.fee);
   if (!Number.isFinite(feeStroops) || feeStroops <= 0 || feeStroops > maxFeeStroops) {
     throw new RelayValidationError(
@@ -103,6 +117,9 @@ export function validateRelayTransaction(
   }
 
   const op = parsed.operations[0];
+  if (op.source && op.source !== relayerPublicKey) {
+    throw new RelayValidationError(403, "Operation source must match relayer public key");
+  }
   if (op.type !== "invokeHostFunction") {
     throw new RelayValidationError(400, "Only invokeHostFunction operations may be relayed");
   }
@@ -132,9 +149,13 @@ export function validateRelayTransaction(
     throw new RelayValidationError(403, `Contract ${targetContractId} is not allowlisted`);
   }
 
-  // Zero-trust guard: reject ANY SOURCE_ACCOUNT authorization so the relayer never grants
-  // Soroban require_auth() from its own gas float.
+  // Least-privilege guard: require explicit ADDRESS authorization strictly targeting
+  // an allowlisted vault contract so the relayer never grants Soroban require_auth()
+  // from its own gas float or relays unauthenticated gas-drain transactions.
   const authEntries = Array.isArray(op.auth) ? op.auth : [];
+  if (authEntries.length === 0) {
+    throw new RelayValidationError(403, "Transaction must contain at least one vault authorization entry");
+  }
   for (const entry of authEntries) {
     const creds =
       typeof entry?.credentials === "function" ? entry.credentials() : entry?.credentials;
@@ -148,6 +169,28 @@ export function validateRelayTransaction(
       throw new RelayValidationError(
         403,
         "Rejected sorobanCredentialsSourceAccount authorization entry",
+      );
+    }
+    if (switchName !== "sorobanCredentialsAddress") {
+      throw new RelayValidationError(
+        403,
+        `Rejected unsupported Soroban credential type "${switchName || "unknown"}"`,
+      );
+    }
+    let credAddr;
+    try {
+      const scCredAddr =
+        creds?.value?.address ??
+        (typeof creds?.address === "function" ? creds.address().address() : null);
+      if (!scCredAddr) throw new Error("missing credential address");
+      credAddr = Address.fromScAddress(scCredAddr).toString();
+    } catch {
+      throw new RelayValidationError(403, "Unable to decode Soroban authorization credential address");
+    }
+    if (credAddr === relayerPublicKey || !allowedVaultIds.has(credAddr)) {
+      throw new RelayValidationError(
+        403,
+        `Authorization credential ${credAddr} is not an allowlisted vault`,
       );
     }
   }
@@ -203,12 +246,16 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       }
 
       const requiredToken = String(env?.RELAYER_AUTH_TOKEN ?? "").trim();
-      if (requiredToken) {
-        const authHeader = request.headers.get("authorization") || "";
-        const expectedHeader = `Bearer ${requiredToken}`;
-        if (!constantTimeEquals(authHeader, expectedHeader)) {
-          return jsonResponse({ error: "Unauthorized" }, 401);
-        }
+      if (requiredToken.length < MIN_AUTH_TOKEN_LENGTH) {
+        return jsonResponse(
+          { error: `Relayer RELAYER_AUTH_TOKEN must be configured (>= ${MIN_AUTH_TOKEN_LENGTH} chars)` },
+          500,
+        );
+      }
+      const authHeader = request.headers.get("authorization") || "";
+      const expectedHeader = `Bearer ${requiredToken}`;
+      if (!(await constantTimeEquals(authHeader, expectedHeader))) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
       }
 
       let body;
@@ -229,6 +276,7 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
       const signedXdr = validated.tx.toXDR("base64");
 
       let result = null;
+      let lastTryAgainResult = null;
       let lastUpstreamErr = "Upstream RPC error";
       for (const rpcUrl of rpcUrls) {
         try {
@@ -252,11 +300,19 @@ export function createRelayerHandler(fetchImpl = globalThis.fetch) {
             lastUpstreamErr = rpcJson.error.message || "Upstream RPC error";
             continue;
           }
-          result = rpcJson?.result ?? {};
+          const candidate = rpcJson?.result ?? {};
+          if (candidate.status === "TRY_AGAIN_LATER") {
+            lastTryAgainResult = candidate;
+            continue;
+          }
+          result = candidate;
           break;
         } catch (err) {
           lastUpstreamErr = err instanceof Error ? err.message : String(err);
         }
+      }
+      if (result === null && lastTryAgainResult !== null) {
+        result = lastTryAgainResult;
       }
       if (result === null) {
         return jsonResponse({ error: lastUpstreamErr }, 502);

@@ -1,10 +1,10 @@
 #![no_std]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
-//! `mux204`: Protocol 30 ("Bell") quantum-safe omnibus smart-contract treasury.
+//! `mux204`: Protocol 30 ("Bell") post-quantum (FIPS 204 ML-DSA) omnibus smart-contract treasury.
 //!
 //! Combines unlimited zero-rent `W...` virtual sub-accounts (`CAP-0084` + `CAP-0067`)
-//! with FIPS 204 `ML-DSA-44/65/87` (`CAP-0087`) Hybrid AND custody, 1-tx Q-Day
+//! with FIPS 204 `ML-DSA-44/65/87` (`CAP-0087`) Hybrid AND authorization, 1-tx Q-Day
 //! Lockdown, 81x compressed cold recovery, and CAP-0088 persistent operator caps.
 
 mod types;

@@ -268,7 +268,7 @@ export function validateRelayTransaction(
         "Rejected sorobanCredentialsSourceAccount authorization entry",
       );
     }
-    if (switchName !== "sorobanCredentialsAddress") {
+    if (switchName !== "sorobanCredentialsAddress" && switchName !== "sorobanCredentialsAddressV2") {
       throw new RelayValidationError(
         403,
         `Rejected unsupported Soroban credential type "${switchName || "unknown"}"`,
@@ -278,7 +278,9 @@ export function validateRelayTransaction(
     try {
       const scCredAddr =
         creds?.value?.address ??
-        (typeof creds?.address === "function" ? creds.address().address() : null);
+        (typeof creds?.addressV2 === "function" ? creds.addressV2()?.address?.() : creds?.addressV2?.address) ??
+        (typeof creds?.address === "function" ? creds.address()?.address?.() : creds?.address?.address) ??
+        null;
       if (!scCredAddr) throw new Error("missing credential address");
       credAddr = Address.fromScAddress(scCredAddr).toString();
     } catch {

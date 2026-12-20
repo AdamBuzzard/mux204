@@ -188,7 +188,6 @@ export function renderWalletVaultHtml(w) {
               minlength="12"
               required
               placeholder="Use a strong diceware or password-manager phrase"
-              value="${escapeHtml(w.passphraseDraft || "")}"
             />
           </div>
           ${
@@ -223,6 +222,9 @@ export function renderWalletVaultHtml(w) {
 function renderWalletSnapshotKpis(w) {
   if (w.snapshotLoading) {
     return `<p class="muted-text">Checking live ${escapeHtml(w.network)} state for ${escapeHtml(shortStr(w.predictedVaultId, 8, 8))}…</p>`;
+  }
+  if (w.snapshotError) {
+    return `<div class="monitor-error" role="alert"><strong>Vault RPC check failed (${escapeHtml(w.network)}):</strong> ${escapeHtml(w.snapshotError)} — click Refresh to retry.</div>`;
   }
   if (!w.snapshot) {
     return `<p class="muted-text">No vault deployed yet at <code>${escapeHtml(shortStr(w.predictedVaultId || "", 10, 8))}</code> on ${escapeHtml(w.network)}. Unlock your PQ suite below to deploy for <code>&lt; 0.5 XLM</code> using the cached <code>${PINNED_WASM_BYTES.toLocaleString("en-US")} B</code> WASM.</p>`;
@@ -329,6 +331,18 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
           with Hybrid AND authorization (<code>Ed25519 + ML-DSA-65</code>), your <code>ML-DSA-87</code>
           cold recovery hash, and <code>reconciler = None</code>.
         </p>
+        ${
+          w.network === "mainnet" && !s.externalColdHash
+            ? `
+              <div class="callout" role="note">
+                <strong>Hot-Derived Cold Recovery Notice:</strong> Leaving External Cold Hash blank
+                derives your <code>ML-DSA-87</code> recovery root from the same wallet + PQ Passphrase.
+                For higher-value Mainnet vaults, generate an offline air-gapped root with
+                <code>npm run vault:ops -- keygen-cold</code> and paste its 64-hex hash before deploying.
+              </div>
+            `
+            : ""
+        }
         <div class="btn-cluster">
           <button id="btn-wallet-deploy" type="button" class="btn btn-primary" ${txBlocked ? "disabled" : ""}>
             ${w.busy === "wallet-deploy" ? "Deploying Vault…" : `Deploy Vault on ${w.network === "mainnet" ? "Mainnet" : "Testnet"}`}
@@ -578,7 +592,7 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
             </div>
           </div>
           <div class="field-group">
-            <label for="wallet-wd-to">Destination (G... / M... / C...)</label>
+            <label for="wallet-wd-to">Destination (G... / M... / C... / W...)</label>
             <input id="wallet-wd-to" type="text" placeholder="${escapeHtml(w.walletAddress)}" value="${escapeHtml(w.wdTo)}" />
           </div>
           <button type="submit" class="btn btn-primary" ${txBlocked ? "disabled" : ""}>
@@ -612,6 +626,11 @@ function renderUnlockedWorkspaceHtml(w, txBlocked, vaultExists) {
             <label for="wallet-recover-confirm">Type <code>${escapeHtml(expectedRecoverPhrase)}</code> to execute epoch-wiping ML-DSA-87 recovery</label>
             <input id="wallet-recover-confirm" type="text" autocomplete="off" placeholder="${escapeHtml(expectedRecoverPhrase)}" value="${escapeHtml(w.recoverConfirm)}" />
           </div>
+          ${
+            !s.externalColdHash
+              ? `<p class="muted-text">Browser recovery wipes prior-epoch operators, reconcilers, and pending upgrades (<code>epoch → epoch + 1</code>) while keeping the same derived sovereign keys.</p>`
+              : ""
+          }
           <button type="submit" class="btn btn-danger" ${txBlocked || s.externalColdHash || w.recoverConfirm.trim() !== expectedRecoverPhrase ? "disabled" : ""}>
             ${s.externalColdHash ? "External Cold Hash (Use CLI)" : "Execute ML-DSA-87 Cold Recovery"}
           </button>

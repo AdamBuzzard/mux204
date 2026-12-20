@@ -61,6 +61,7 @@ export const varialAdapter = {
   id: "varial",
   name: "Varial / Freighter",
   chainKind: "stellar",
+  silentAddressCheck: true,
 
   async isAvailable() {
     try {
@@ -68,6 +69,17 @@ export const varialAdapter = {
       return Boolean(res?.isConnected && !res?.error);
     } catch {
       return false;
+    }
+  },
+
+  async getCurrentAddress() {
+    try {
+      const res = await freighterApi.getAddress();
+      if (res?.error) return null;
+      const addr = String(res?.address || "").trim();
+      return addr || null;
+    } catch {
+      return null;
     }
   },
 
@@ -149,12 +161,22 @@ export const lobstrAdapter = {
   id: "lobstr",
   name: "LOBSTR Signer",
   chainKind: "stellar",
+  silentAddressCheck: false,
 
   async isAvailable() {
     try {
       return Boolean(await lobstrIsConnected());
     } catch {
       return false;
+    }
+  },
+
+  async getCurrentAddress() {
+    try {
+      const pubKey = String((await lobstrGetPublicKey()) || "").trim();
+      return pubKey || null;
+    } catch {
+      return null;
     }
   },
 

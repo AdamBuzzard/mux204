@@ -473,6 +473,73 @@ test("gas-relayer worker: enforces fail-closed Bearer auth, finite bounds, allow
       }),
     /sourceAccount/,
   );
+
+  // 9. Protocol 30 sorobanCredentialsAddressV2 targeting allowlisted vault -> 200 PENDING
+  const makeVaultAddrV2AuthEntry = (contractId) =>
+    new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(contractId).toScAddress(),
+          nonce: xdr.Int64.fromString("2"),
+          signatureExpirationLedger: 999999,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(contractId).toScAddress(),
+            functionName: "pq_only_mode",
+            args: [],
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+  const okV2Tx = buildVaultInvokeTx(relayerPub, { auth: [makeVaultAddrV2AuthEntry(TEST_VAULT_ID)] });
+  const okV2Res = await postRelay(okV2Tx.toXDR("base64"));
+  assert.equal(okV2Res.status, 200);
+  const okV2Json = await okV2Res.json();
+  assert.equal(okV2Json.status, "PENDING");
+  assert.equal(okV2Json.txHash, bytesToHex(okV2Tx.hash()));
+  assert.equal(rpcCalls, 2);
+
+  // 10. Foreign ADDRESS_V2 target -> 403
+  const foreignV2Tx = buildVaultInvokeTx(relayerPub, {
+    auth: [makeVaultAddrV2AuthEntry(OTHER_CONTRACT_ID)],
+  });
+  assert.equal((await postRelay(foreignV2Tx.toXDR("base64"))).status, 403);
+  assert.equal(rpcCalls, 2);
+
+  // 11. sorobanCredentialsAddressWithDelegates -> 403
+  const delegatesEntry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddressWithDelegates(
+      new xdr.SorobanAddressCredentialsWithDelegates({
+        addressCredentials: new xdr.SorobanAddressCredentials({
+          address: Address.fromString(TEST_VAULT_ID).toScAddress(),
+          nonce: xdr.Int64.fromString("3"),
+          signatureExpirationLedger: 999999,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+        delegates: [],
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(TEST_VAULT_ID).toScAddress(),
+          functionName: "pq_only_mode",
+          args: [],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
+  const delegatesTx = buildVaultInvokeTx(relayerPub, { auth: [delegatesEntry] });
+  const delegatesRes = await postRelay(delegatesTx.toXDR("base64"));
+  assert.equal(delegatesRes.status, 403);
+  assert.match((await delegatesRes.json()).error, /sorobanCredentialsAddressWithDelegates/);
+  assert.equal(rpcCalls, 2);
 });
 
 test("gas-relayer worker: fails over across comma-separated STELLAR_RPC_URL on HTTP 503 and TRY_AGAIN_LATER", async () => {

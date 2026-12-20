@@ -7,10 +7,12 @@ import { renderWalletVaultHtml } from "./components/wallet-vault.js";
 import { renderWRibbonHtml } from "./components/w-ribbon.js";
 import { getWalletAdapter, isFramedUnsafe } from "./lib/wallet-adapters.js";
 import {
+  checkVaultDeployedOnChain,
   getCanonicalSacs,
   getNetworkPassphrase,
   getWalletRpcServer,
   parseAmountToStroops,
+  parseU64MuxId,
   verifyDerivedSuiteOnChain,
   walletActivatePqOnlyMode,
   walletDeployVault,
@@ -111,13 +113,13 @@ const walletState = {
   walletMismatchMsg: null,
   predictedVaultId: "",
   snapshot: null,
+  snapshotError: null,
   snapshotLoading: false,
   suite: null,
   keyCheck: null,
   busy: null,
   error: null,
   notice: null,
-  passphraseDraft: "",
   coldHashDraft: "",
   opXlmPerTx: "5",
   opXlmDaily: "20",
@@ -159,7 +161,6 @@ function zeroizeWalletSuite(reason = null) {
     walletState.suite = null;
   }
   walletState.keyCheck = null;
-  walletState.passphraseDraft = "";
   walletState.lockdownConfirm = "";
   walletState.recoverConfirm = "";
   if (reason) {
@@ -186,6 +187,7 @@ function disconnectWallet() {
   walletState.walletMismatchMsg = null;
   walletState.predictedVaultId = "";
   walletState.snapshot = null;
+  walletState.snapshotError = null;
   walletState.pendingDeposits = [];
   walletState.depositsScanned = false;
   walletState.coldHashDraft = "";
@@ -1190,26 +1192,33 @@ async function refreshWalletVaultSnapshot() {
       { symbol: "USDC", sacId: sacs.USDC },
     ];
     try {
-      const snap = await inspectAnyVaultSnapshot(rpcServer, {
-        network: walletState.network,
-        vaultId: predicted,
-        assets,
-        muxIds: [1042n, 2001n],
-      });
-      walletState.snapshot = snap;
-      updateLiveLedgerClock(snap.latestLedgerSeq, snap.closeTimeMs);
-      if (walletState.suite) {
-        walletState.keyCheck = await verifyDerivedSuiteOnChain(rpcServer, {
-          vaultId: predicted,
+      const deployed = await checkVaultDeployedOnChain(rpcServer, predicted);
+      if (!deployed) {
+        walletState.snapshot = null;
+        walletState.keyCheck = null;
+        walletState.snapshotError = null;
+      } else {
+        const snap = await inspectAnyVaultSnapshot(rpcServer, {
           network: walletState.network,
-          pq65Hash: walletState.suite.pq65Hash,
-          edSovPk32: walletState.suite.edSovPk32,
-          opPq44Id: walletState.suite.opPq44Id,
+          vaultId: predicted,
+          assets,
+          muxIds: [1042n, 2001n],
         });
+        walletState.snapshot = snap;
+        walletState.snapshotError = null;
+        updateLiveLedgerClock(snap.latestLedgerSeq, snap.closeTimeMs);
+        if (walletState.suite) {
+          walletState.keyCheck = await verifyDerivedSuiteOnChain(rpcServer, {
+            vaultId: predicted,
+            network: walletState.network,
+            pq65Hash: walletState.suite.pq65Hash,
+            edSovPk32: walletState.suite.edSovPk32,
+            opPq44Id: walletState.suite.opPq44Id,
+          });
+        }
       }
-    } catch {
-      walletState.snapshot = null;
-      walletState.keyCheck = null;
+    } catch (err) {
+      walletState.snapshotError = err instanceof Error ? err.message : String(err);
     }
   } finally {
     walletState.snapshotLoading = false;
@@ -1227,6 +1236,31 @@ async function syncWalletNetworkCheck(adapter) {
   if (info.networkPassphrase && info.networkPassphrase !== expected) {
     const walletNet = info.networkPassphrase === Networks.PUBLIC ? "Mainnet" : "Testnet / Custom";
     walletState.walletMismatchMsg = `Wallet is on ${walletNet}, while terminal is set to ${walletState.network === "mainnet" ? "Mainnet" : "Testnet"}. Switch your wallet network or the selector above.`;
+  }
+}
+
+async function assertActiveWalletConsistency(adapter, { checkAddress = true } = {}) {
+  if (!adapter || !walletState.walletAddress) return;
+  await syncWalletNetworkCheck(adapter);
+  if (walletState.walletMismatchMsg) {
+    throw new Error(walletState.walletMismatchMsg);
+  }
+  if (checkAddress && typeof adapter.getCurrentAddress === "function") {
+    const liveAddr = await adapter.getCurrentAddress();
+    if (liveAddr && liveAddr !== walletState.walletAddress) {
+      zeroizeWalletSuite("Wallet account switched in extension — RAM PQ keys zeroized.");
+      _walletSeqMap = new Map();
+      walletState.walletAddress = liveAddr;
+      walletState.wdTo = liveAddr;
+      walletState.snapshot = null;
+      walletState.snapshotError = null;
+      walletState.pendingDeposits = [];
+      walletState.depositsScanned = false;
+      refreshWalletVaultSnapshot().catch(() => {});
+      throw new Error(
+        "Active wallet account changed in extension — RAM PQ keys were zeroized. Unlock with the active account before signing.",
+      );
+    }
   }
 }
 
@@ -1282,36 +1316,39 @@ async function handleWalletConnect(adapterId) {
 async function handleWalletUnlock() {
   const adapter = getWalletAdapter(walletState.adapterId);
   if (!adapter || !walletState.walletAddress) return;
+  const passEl = document.getElementById("wallet-pq-passphrase");
+  const pass = passEl?.value ?? "";
+  if (passEl) passEl.value = "";
+  const coldHash = walletState.coldHashDraft.trim();
   await runWalletBusy("wallet-unlock", async () => {
-    await syncWalletNetworkCheck(adapter);
-    if (walletState.walletMismatchMsg) {
-      throw new Error(walletState.walletMismatchMsg);
-    }
-    const pass = walletState.passphraseDraft;
-    const coldHash = walletState.coldHashDraft.trim();
-    const networkPassphrase = getNetworkPassphrase(walletState.network);
-    const suite = await adapter.deriveSuite({
-      address: walletState.walletAddress,
-      networkPassphrase,
-      vaultSlot: walletState.vaultSlot,
-      passphrase: pass,
-      coldRecoveryHashHex: coldHash,
-    });
-    walletState.passphraseDraft = "";
-    zeroizeWalletSuite(null);
-    walletState.suite = suite;
-    walletState.predictedVaultId = suite.vaultId || walletState.predictedVaultId;
-    if (walletState.snapshot?.wasmHashHex) {
-      const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
-      walletState.keyCheck = await verifyDerivedSuiteOnChain(rpcServer, {
-        vaultId: walletState.predictedVaultId,
-        network: walletState.network,
-        pq65Hash: suite.pq65Hash,
-        edSovPk32: suite.edSovPk32,
-        opPq44Id: suite.opPq44Id,
+    try {
+      await assertActiveWalletConsistency(adapter);
+      const networkPassphrase = getNetworkPassphrase(walletState.network);
+      const suite = await adapter.deriveSuite({
+        address: walletState.walletAddress,
+        networkPassphrase,
+        vaultSlot: walletState.vaultSlot,
+        passphrase: pass,
+        coldRecoveryHashHex: coldHash,
       });
+      zeroizeWalletSuite(null);
+      walletState.suite = suite;
+      walletState.predictedVaultId = suite.vaultId || walletState.predictedVaultId;
+      if (walletState.snapshot?.wasmHashHex) {
+        const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
+        walletState.keyCheck = await verifyDerivedSuiteOnChain(rpcServer, {
+          vaultId: walletState.predictedVaultId,
+          network: walletState.network,
+          pq65Hash: suite.pq65Hash,
+          edSovPk32: suite.edSovPk32,
+          opPq44Id: suite.opPq44Id,
+        });
+      }
+      walletState.notice = "PQ key suite derived cleanly in volatile RAM (zero files stored).";
+    } finally {
+      const currentPassEl = document.getElementById("wallet-pq-passphrase");
+      if (currentPassEl) currentPassEl.value = "";
     }
-    walletState.notice = "PQ key suite derived cleanly in volatile RAM (zero files stored).";
   });
 }
 
@@ -1330,7 +1367,15 @@ function renderWalletTab() {
   });
   document.getElementById("btn-wallet-refresh")?.addEventListener("click", async () => {
     const adapter = getWalletAdapter(walletState.adapterId);
-    if (adapter) await syncWalletNetworkCheck(adapter);
+    if (adapter) {
+      try {
+        await assertActiveWalletConsistency(adapter);
+      } catch (err) {
+        walletState.error = err instanceof Error ? err.message : String(err);
+        renderWalletTab();
+        return;
+      }
+    }
     await refreshWalletVaultSnapshot();
   });
 
@@ -1342,6 +1387,7 @@ function renderWalletTab() {
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
     walletState.snapshot = null;
+    walletState.snapshotError = null;
     const adapter = getWalletAdapter(walletState.adapterId);
     if (adapter && walletState.walletAddress) {
       await syncWalletNetworkCheck(adapter);
@@ -1359,6 +1405,7 @@ function renderWalletTab() {
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
     walletState.snapshot = null;
+    walletState.snapshotError = null;
     if (walletState.walletAddress) {
       await refreshWalletVaultSnapshot();
     } else {
@@ -1366,9 +1413,6 @@ function renderWalletTab() {
     }
   });
 
-  document.getElementById("wallet-pq-passphrase")?.addEventListener("input", (evt) => {
-    walletState.passphraseDraft = evt.target.value;
-  });
   document.getElementById("wallet-cold-hash")?.addEventListener("input", (evt) => {
     walletState.coldHashDraft = evt.target.value;
   });
@@ -1381,6 +1425,7 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite) return;
     runWalletBusy("wallet-deploy", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const res = await walletDeployVault(rpcServer, {
         wallet: adapter,
@@ -1417,6 +1462,17 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite) return;
     runWalletBusy("wallet-register-op", async () => {
+      await assertActiveWalletConsistency(adapter);
+      const xlmPerTx = parseAmountToStroops(walletState.opXlmPerTx);
+      const xlmDaily = parseAmountToStroops(walletState.opXlmDaily);
+      if (xlmPerTx > xlmDaily) {
+        throw new Error("XLM per-tx cap cannot exceed XLM 24h cap.");
+      }
+      const usdcPerTx = parseAmountToStroops(walletState.opUsdcPerTx);
+      const usdcDaily = parseAmountToStroops(walletState.opUsdcDaily);
+      if (usdcPerTx > usdcDaily) {
+        throw new Error("USDC per-tx cap cannot exceed USDC 24h cap.");
+      }
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const results = await walletRegisterOperatorAndCaps(rpcServer, {
         wallet: adapter,
@@ -1424,10 +1480,10 @@ function renderWalletTab() {
         network: walletState.network,
         vaultId: walletState.predictedVaultId,
         pqOnlyMode: Boolean(walletState.snapshot?.pqOnlyMode),
-        xlmPerTx: parseAmountToStroops(walletState.opXlmPerTx),
-        xlmDaily: parseAmountToStroops(walletState.opXlmDaily),
-        usdcPerTx: parseAmountToStroops(walletState.opUsdcPerTx),
-        usdcDaily: parseAmountToStroops(walletState.opUsdcDaily),
+        xlmPerTx,
+        xlmDaily,
+        usdcPerTx,
+        usdcDaily,
         seqMap: _walletSeqMap,
         onStage: setStageIndicator,
       });
@@ -1447,9 +1503,11 @@ function renderWalletTab() {
   });
 
   document.getElementById("wallet-receive-mux")?.addEventListener("change", (evt) => {
-    const v = String(evt.target.value || "").trim();
-    if (/^\d+$/.test(v)) {
-      walletState.receiveMuxId = v;
+    try {
+      walletState.receiveMuxId = parseU64MuxId(evt.target.value, "Sub-account mux_id").toString();
+      walletState.error = null;
+    } catch (err) {
+      walletState.error = err instanceof Error ? err.message : String(err);
     }
     renderWalletTab();
   });
@@ -1464,9 +1522,10 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.walletAddress) return;
     runWalletBusy("wallet-deposit", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const amountStroops = parseAmountToStroops(walletState.depositAmount);
-      const muxId = BigInt(walletState.receiveMuxId || "1042");
+      const muxId = parseU64MuxId(walletState.receiveMuxId || "1042", "Sub-account mux_id");
       const res = await walletDepositToW(rpcServer, {
         wallet: adapter,
         walletAddress: walletState.walletAddress,
@@ -1509,6 +1568,7 @@ function renderWalletTab() {
       const adapter = getWalletAdapter(walletState.adapterId);
       if (!dep || !adapter || !walletState.suite) return;
       runWalletBusy("wallet-reconcile", async () => {
+        await assertActiveWalletConsistency(adapter);
         const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
         const res = await walletReconcileDeposit(rpcServer, {
           wallet: adapter,
@@ -1552,16 +1612,19 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite) return;
     runWalletBusy("wallet-transfer", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const amountStroops = parseAmountToStroops(walletState.xferAmount);
+      const fromMux = parseU64MuxId(walletState.xferFromMux, "From mux_id");
+      const toMux = parseU64MuxId(walletState.xferToMux, "To mux_id");
       const res = await walletTransferSub(rpcServer, {
         wallet: adapter,
         suite: walletState.suite,
         network: walletState.network,
         vaultId: walletState.predictedVaultId,
         pqOnlyMode: Boolean(walletState.snapshot?.pqOnlyMode),
-        fromMux: BigInt(walletState.xferFromMux),
-        toMux: BigInt(walletState.xferToMux),
+        fromMux,
+        toMux,
         assetSymbol: walletState.xferAsset,
         amountStroops,
         seqMap: _walletSeqMap,
@@ -1600,15 +1663,17 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite) return;
     runWalletBusy("wallet-withdraw", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const amountStroops = parseAmountToStroops(walletState.wdAmount);
+      const muxId = parseU64MuxId(walletState.wdMux, "Withdraw mux_id");
       const res = await walletWithdraw(rpcServer, {
         wallet: adapter,
         suite: walletState.suite,
         network: walletState.network,
         vaultId: walletState.predictedVaultId,
         pqOnlyMode: Boolean(walletState.snapshot?.pqOnlyMode),
-        muxId: BigInt(walletState.wdMux),
+        muxId,
         assetSymbol: walletState.wdAsset,
         toAddress: walletState.wdTo.trim(),
         amountStroops,
@@ -1655,6 +1720,7 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite || walletState.lockdownConfirm.trim() !== expectedLockPhrase) return;
     runWalletBusy("wallet-lockdown", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const res = await walletActivatePqOnlyMode(rpcServer, {
         wallet: adapter,
@@ -1693,6 +1759,7 @@ function renderWalletTab() {
     const adapter = getWalletAdapter(walletState.adapterId);
     if (!adapter || !walletState.suite || walletState.recoverConfirm.trim() !== expectedRecoverPhrase) return;
     runWalletBusy("wallet-recover", async () => {
+      await assertActiveWalletConsistency(adapter);
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
       const res = await walletExecuteColdRecovery(rpcServer, {
         wallet: adapter,
@@ -2287,12 +2354,26 @@ async function handleClawbackReconcile() {
 
 initThemeToggle();
 initTabs();
-window.addEventListener("pagehide", (evt) => {
-  if (!evt.persisted) {
-    zeroizeSessionKeys(appState.session);
-    appState.session = null;
-    zeroizeWalletSuite(null);
+window.addEventListener("focus", async () => {
+  if (!walletState.walletAddress || walletState.busy) return;
+  const adapter = getWalletAdapter(walletState.adapterId);
+  if (!adapter) return;
+  try {
+    await assertActiveWalletConsistency(adapter, {
+      checkAddress: Boolean(adapter.silentAddressCheck),
+    });
+    renderWalletTab();
+  } catch (err) {
+    if (!walletState.walletMismatchMsg) {
+      walletState.error = err instanceof Error ? err.message : String(err);
+    }
+    renderWalletTab();
   }
+});
+window.addEventListener("pagehide", () => {
+  zeroizeSessionKeys(appState.session);
+  appState.session = null;
+  zeroizeWalletSuite(null);
 });
 document.getElementById("btn-launch-session")?.addEventListener("click", handleLaunchSession);
 const bootMonitor = hydrateMonitorFromUrl();

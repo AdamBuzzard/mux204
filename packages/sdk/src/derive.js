@@ -376,8 +376,8 @@ async function hkdfSeed32(hkdfKey, salt, entropyDomain, roleLabel) {
 }
 
 /**
- * Provider-agnostic dual-factor PQ-safe RAM key derivation suitable for ANY wallet
- * (Stellar SEP-0053, Stellar manageData, EVM, Solana, Passkey PRF, or ICP VetKD).
+ * Provider-agnostic dual-factor post-quantum (PBKDF2-SHA-512 + HKDF) RAM key derivation suitable for ANY wallet
+ * (Stellar SEP-0053, Stellar manageData, EVM, Solana, Passkey PRF, or threshold KMS).
  *
  * Combines `rootEntropyBytes` with a `PBKDF2-SHA-512` stretched PQ Passphrase via
  * `HKDF-SHA-256`, domain-separated by `entropyDomain`.
@@ -400,9 +400,15 @@ export async function deriveVaultKeySuiteFromRawEntropy({
   if (!cleanOwner) {
     throw new Error("ownerId must be a non-empty identifier");
   }
+  if (/[|\s\x00-\x1f]/.test(cleanOwner)) {
+    throw new Error("ownerId must not contain pipe or whitespace characters");
+  }
   const cleanDomain = String(entropyDomain ?? "").trim();
   if (!cleanDomain) {
     throw new Error("entropyDomain must be a non-empty identifier");
+  }
+  if (!/^[a-z0-9._-]+$/i.test(cleanDomain)) {
+    throw new Error("entropyDomain must match /^[a-z0-9._-]+$/i");
   }
   if (!(rootEntropyBytes instanceof Uint8Array) || rootEntropyBytes.length < 32) {
     throw new Error("rootEntropyBytes must be a Uint8Array of at least 32 bytes");
@@ -538,7 +544,7 @@ export async function deriveVaultKeySuiteFromRawEntropy({
 }
 
 /**
- * Dual-factor PQ-safe RAM key derivation for Stellar wallets supporting SEP-0053 `signMessage`.
+ * Dual-factor post-quantum (PBKDF2-SHA-512 + HKDF) RAM key derivation for Stellar wallets supporting SEP-0053 `signMessage`.
  */
 export async function deriveVaultKeySuiteFromEntropy({
   walletAddress,
@@ -578,7 +584,7 @@ export async function deriveVaultKeySuiteFromEntropy({
 }
 
 /**
- * Dual-factor PQ-safe RAM key derivation for Stellar wallets without SEP-0053 `signMessage`
+ * Dual-factor post-quantum (PBKDF2-SHA-512 + HKDF) RAM key derivation for Stellar wallets without SEP-0053 `signMessage`
  * (e.g., LOBSTR Signer) using a triple-layer unbroadcastable `manageData` challenge envelope.
  */
 export async function deriveVaultKeySuiteFromManageDataTx({

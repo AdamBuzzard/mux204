@@ -100,6 +100,30 @@ export function parseAmountToStroops(raw) {
   return stroops;
 }
 
+const U64_MAX = 18_446_744_073_709_551_615n;
+
+export function parseU64MuxId(raw, label = "mux_id") {
+  const cleaned = String(raw ?? "").trim();
+  if (!/^\d+$/.test(cleaned)) {
+    throw new Error(`${label} must be a non-negative integer.`);
+  }
+  const val = BigInt(cleaned);
+  if (val > U64_MAX) {
+    throw new Error(`${label} exceeds maximum u64 value (${U64_MAX.toString()}).`);
+  }
+  return val;
+}
+
+export function isValidWithdrawDestination(addr) {
+  return (
+    typeof addr === "string" &&
+    (StrKey.isValidEd25519PublicKey(addr) ||
+      StrKey.isValidMed25519PublicKey(addr) ||
+      StrKey.isValidContract(addr) ||
+      StrKey.isValidMuxedContract(addr))
+  );
+}
+
 function isBadSeqError(err) {
   return /tx_bad_seq|txBadSeq/i.test(String(err?.message ?? err ?? ""));
 }
@@ -158,12 +182,17 @@ export async function checkWasmCachedOnChain(server, wasmHashHex = PINNED_WASM_S
   }
 }
 
+export async function checkVaultDeployedOnChain(server, vaultId) {
+  const res = await server.getLedgerEntries(new Contract(vaultId).getFootprint());
+  return Array.isArray(res?.entries) && res.entries.length > 0;
+}
+
 function buildPersistentDataKey(vaultId, keyScVal) {
   return xdr.LedgerKey.contractData(
     new xdr.LedgerKeyContractData({
       contract: Address.fromString(vaultId).toScAddress(),
       key: keyScVal,
-      durability: xdr.ContractDataDurability.persistent(),
+      durability: xdr.ContractDataDurability.persistent,
     }),
   );
 }
@@ -225,17 +254,26 @@ export async function verifyDerivedSuiteOnChain(
 
 async function pollConfirmed(server, txHash) {
   const deadline = Date.now() + WALLET_POLL_TIMEOUT_MS;
+  let lastErr = null;
   while (Date.now() < deadline) {
-    const res = await server.getTransaction(txHash);
-    if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      return res;
-    }
-    if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
-      throw new Error(`Transaction failed on-chain (${txHash}) at ledger ${res.ledger}`);
+    try {
+      const res = await server.getTransaction(txHash);
+      if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return res;
+      }
+      if (res.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(`Transaction failed on-chain (${txHash}) at ledger ${res.ledger}`);
+      }
+    } catch (err) {
+      if (String(err?.message ?? "").startsWith("Transaction failed on-chain")) {
+        throw err;
+      }
+      lastErr = err;
     }
     await sleep(1500);
   }
-  throw new Error(`Timed out confirming transaction ${txHash}`);
+  const suffix = lastErr ? ` (last RPC error: ${lastErr instanceof Error ? lastErr.message : String(lastErr)})` : "";
+  throw new Error(`Timed out confirming transaction ${txHash}${suffix}`);
 }
 
 async function signAndSendRestorePreamble(
@@ -409,7 +447,7 @@ async function executeVaultAuthWalletOp(
         timeoutSeconds: WALLET_TIMEOUT_SECS,
         pollTimeoutMs: WALLET_POLL_TIMEOUT_MS,
         expirationLeadLedgers: 120,
-        signFeePayerTx: wallet.signL1FeeTx,
+        signFeePayerTx: (xdrStr, meta) => wallet.signL1FeeTx(xdrStr, meta),
         onStage,
       });
       if (res.status === "retryable") {
@@ -421,8 +459,10 @@ async function executeVaultAuthWalletOp(
         );
       }
       if (res.status !== "confirmed") {
+        const detail = res.sendResult?.errorResult ?? res.sendResult ?? "";
+        const detailStr = detail ? ` — ${typeof detail === "string" ? detail : JSON.stringify(detail)}` : "";
         throw new Error(
-          `Vault call ${method} failed (status=${res.status}, txHash=${res.txHash})`,
+          `Vault call ${method} failed (status=${res.status}, txHash=${res.txHash})${detailStr}`,
         );
       }
       if (res.prepared?.tx) {
@@ -527,7 +567,7 @@ export async function walletRegisterOperatorAndCaps(
       network,
       vaultId,
       method: "set_operator_policy",
-      args: [scAddr(sacId), scBytes(suite.opPq44Id), scI128(perTx), scI128(daily), scU64(validUntil)],
+      args: [scBytes(suite.opPq44Id), scAddr(sacId), scI128(perTx), scI128(daily), scU64(validUntil)],
       signPayload: signer.signPayload,
       seqMap,
       onStage,
@@ -654,7 +694,7 @@ export async function walletTransferSub(
       network,
       vaultId,
       method: "transfer_sub",
-      args: [scAddr(sacId), scU64(fromMux), scU64(toMux), scI128(amountStroops)],
+      args: [scU64(fromMux), scU64(toMux), scAddr(sacId), scI128(amountStroops)],
       signPayload: signer.signPayload,
       seqMap,
       onStage,
@@ -666,8 +706,8 @@ export async function walletWithdraw(
   server,
   { wallet, suite, network, vaultId, pqOnlyMode, muxId, assetSymbol, toAddress, amountStroops, signerMode, seqMap, onStage },
 ) {
-  if (!StrKey.isValidEd25519PublicKey(toAddress) && !StrKey.isValidContract(toAddress) && !StrKey.isValidMuxedAddress(toAddress)) {
-    throw new Error("Destination must be a valid Stellar G..., M..., or C... address.");
+  if (!isValidWithdrawDestination(toAddress)) {
+    throw new Error("Destination must be a valid Stellar G..., M..., C..., or W... address.");
   }
   const sacs = getCanonicalSacs(network);
   const sacId = assetSymbol === "USDC" ? sacs.USDC : sacs.XLM;
@@ -680,7 +720,7 @@ export async function walletWithdraw(
       network,
       vaultId,
       method: "withdraw_from_sub",
-      args: [scAddr(sacId), scU64(muxId), scAddr(toAddress), scI128(amountStroops)],
+      args: [scU64(muxId), scAddr(sacId), scAddr(toAddress), scI128(amountStroops)],
       signPayload: signer.signPayload,
       seqMap,
       onStage,
@@ -748,11 +788,13 @@ export async function walletExecuteColdRecovery(
     seqMap,
     onStage,
   });
+  const decodedRet = res.returnValue ? scValToNative(res.returnValue) : null;
   return {
     scheme: "ColdRecoveryWitness (ML-DSA-87)",
-    newPq65HashHex: scValToNative(res.returnValue) instanceof Uint8Array
-      ? bytesToHex(scValToNative(res.returnValue))
-      : await sha256Bytes(suite.pq65.publicKey).then(bytesToHex),
+    newPq65HashHex:
+      decodedRet instanceof Uint8Array
+        ? bytesToHex(decodedRet)
+        : bytesToHex(await sha256Bytes(suite.pq65.publicKey)),
     ...res,
   };
 }

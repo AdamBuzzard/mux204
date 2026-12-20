@@ -7,7 +7,7 @@
 - [`crates/mux204`](crates/mux204) — Protocol 30 smart-account omnibus vault contract (`39,753` B compiled WASM).
 - [`crates/mux204-verifier`](crates/mux204-verifier) — Standalone `#![no_std]` FIPS 204 `ML-DSA` verification, `Hybrid AND`, `CAP-0088-safe` cap math, and `CAP-0067` helpers (`#![deny(clippy::unwrap_used)]`).
 - [`packages/sdk`](packages/sdk) — `@mux204/sdk` two-pass enforcing simulator, `W...` StrKey codec, `CAP-0067` event classifier, and XDR error decoder.
-- [`apps/web`](apps/web) — Static browser Q-Day Treasury Terminal operating purely in client RAM against Stellar Testnet.
+- [`apps/web`](apps/web) — Static browser Q-Day Treasury Terminal supporting both the ephemeral Testnet walkthrough and Zero-Keyfile Browser Wallet Mode (Testnet & Mainnet).
 
 ## Protocol 30 Boundary & Outer Fee-Payers
 
@@ -15,7 +15,7 @@ Under Stage 1 of Stellar's post-quantum rollout (Protocol 30 / `CAP-0087`), `ML-
 
 - **Fee-Payer Risk Bound:** A compromised Ed25519 fee-payer or relayer can spend only its own small XLM gas float or temporarily withhold relaying. Because `ADDRESS_V2` Soroban authorization binds strictly to the vault contract and nonce rather than the outer `sourceAccount`, any transaction can be re-submitted through a permissionless fee-payer.
 - **No Principal Forgery:** An outer fee-payer cannot forge `mux204`'s FIPS 204 `ML-DSA` `__check_auth` signature or move vaulted funds.
-- **4-Tier Key Isolation & Stateless Relayer:** Operators can run with zero plaintext vault keys on disk via `scripts/lib/keystore.mjs` (`scrypt` `N=131072, r=8, p=1` + `AES-256-GCM` with AAD bound to `role:network:vaultContractId` and canonical `public` metadata digest), strict role separation (`operator-ml-dsa-44` keystores cannot authorize sovereign actions), offline `ML-DSA-87` root generation (`keygen-cold` + `--cold-recovery-hash`), hardware/off-box Ed25519 support (`--external-ed25519-pubkey`), and the optional least-privilege stateless fee-payer Worker in `examples/gas-relayer/` (which requires a `>= 32`-char Bearer token, finite `timeBounds`, strict `sorobanCredentialsAddress` allowlist targeting `ALLOWED_VAULT_IDS`, rejects `sorobanCredentialsSourceAccount`, empty auth, pre-signed envelopes, FeeBumps, multi-op txs, and fees above cap).
+- **4-Tier Key Isolation & Stateless Relayer:** Operators can run with zero plaintext vault keys on disk via `scripts/lib/keystore.mjs` (`scrypt` `N=131072, r=8, p=1` + `AES-256-GCM` with AAD bound to `role:network:vaultContractId` and canonical `public` metadata digest), strict role separation (`operator-ml-dsa-44` keystores cannot authorize sovereign actions), offline `ML-DSA-87` root generation (`keygen-cold` + `--cold-recovery-hash`), hardware/off-box Ed25519 support (`--external-ed25519-pubkey`), and the optional least-privilege stateless fee-payer Worker in `examples/gas-relayer/` (which requires a `>= 32`-char Bearer token, finite `timeBounds`, strict `sorobanCredentialsAddress / sorobanCredentialsAddressV2` allowlist targeting `ALLOWED_VAULT_IDS`, rejects `sorobanCredentialsSourceAccount`, empty auth, pre-signed envelopes, FeeBumps, multi-op txs, and fees above cap).
 
 ## Enforced On-Chain Invariants
 
@@ -29,6 +29,8 @@ Under Stage 1 of Stellar's post-quantum rollout (Protocol 30 / `CAP-0087`), `ML-
 ## Browser Key Lifecycle (`apps/web`)
 
 The zero-wallet web terminal generates ephemeral Ed25519 and `ML-DSA-44/65/87` keys via browser WebCrypto CSPRNG strictly in volatile memory (`session.keys`), never writes secret keys to `localStorage`, `sessionStorage`, or any backend server, and zeroes seed/secret buffers via `zeroizeSessionKeys` on vault relaunch and `pagehide`. Do not load Mainnet funds into ephemeral browser test keys.
+
+In **Zero-Keyfile Browser Wallet Mode** (Testnet & Mainnet), post-quantum keys are deterministically derived solely in volatile module-closure RAM by combining a wallet signature — Varial/Freighter SEP-0053 `signMessage` or LOBSTR Signer triple-layer unbroadcastable `manageData` (`seq = 0`, `fee = 0`, expired 1970) — with a `>= 12`-character user PQ Passphrase stretched via `PBKDF2-SHA-512` (`600,000` iterations) and `HKDF-SHA-256`. Plaintext passphrases are never persisted or echoed into DOM `innerHTML`. Derived secret buffers are zeroized on explicit lock/disconnect, 5-minute inactivity auto-lock, network/slot/account switch, and unconditional `pagehide`. Because classical Ed25519 is assumed broken post-Q-Day, the PQ Passphrase is the sole quantum-resistant factor in Browser Wallet Mode; higher-value vaults should pair it with an offline `ML-DSA-87` cold recovery hash (`npm run vault:ops -- keygen-cold`).
 
 ## Vulnerability Reporting
 

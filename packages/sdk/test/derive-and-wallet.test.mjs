@@ -409,3 +409,37 @@ test("derive.js: manageData challenge is triple-layer unbroadcastable and domain
   sep53Suite.zeroize();
   evmSuite.zeroize();
 });
+
+test("deriveVaultKeySuiteFromRawEntropy rejects delimiter chars in entropyDomain and ownerId", async () => {
+  const rawEntropy = new Uint8Array(32).fill(0x5a);
+  for (const badDomain of ["bad:domain", "bad|domain", "bad domain", "bad/domain"]) {
+    await assert.rejects(
+      () =>
+        deriveVaultKeySuiteFromRawEntropy({
+          ownerId: "owner-1",
+          rootEntropyBytes: rawEntropy,
+          networkPassphrase: Networks.PUBLIC,
+          vaultSlot: 0,
+          entropyDomain: badDomain,
+          passphrase: "correct-horse-battery-staple",
+          pbkdf2Iterations: FAST_ITERS,
+        }),
+      /entropyDomain/,
+    );
+  }
+  for (const badOwner of ["a|b", "owner with space", "owner\nline"]) {
+    await assert.rejects(
+      () =>
+        deriveVaultKeySuiteFromRawEntropy({
+          ownerId: badOwner,
+          rootEntropyBytes: rawEntropy,
+          networkPassphrase: Networks.PUBLIC,
+          vaultSlot: 0,
+          entropyDomain: "valid-domain_v1.0",
+          passphrase: "correct-horse-battery-staple",
+          pbkdf2Iterations: FAST_ITERS,
+        }),
+      /ownerId/,
+    );
+  }
+});

@@ -1,0 +1,54 @@
+{
+  "schema": "mux204.agent-guide.v1",
+  "name": "mux204 Protocol 30 Treasury Terminal",
+  "license": "MIT OR Apache-2.0",
+  "unauditedPrototype": true,
+  "protocol30Boundary": "Outer Stellar fee-payer envelopes remain classical Ed25519 at Layer 1; treasury principal and policy changes are enforced inside __check_auth via NIST FIPS 204 ML-DSA.",
+  "wasm": {
+    "bytes": 39753,
+    "target": "wasm32v1-none",
+    "sha256": "0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5"
+  },
+  "pinnedReferences": {
+    "testnetVaultId": "CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS",
+    "testnetDeployTx": "7716f879f8ebf453eeddab18e5a9590e3290d983019226396a38bf8e0b7ef17d",
+    "mainnetCanaryVaultId": "CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB",
+    "mainnetCanaryDeployTx": "cbd321447a53c3b86d88d806d67271a73ed10bdf0cf2ccff60f839bd09025d60"
+  },
+  "modes": {
+    "showroom": "?mode=demo",
+    "auditSheet": "?mode=demo&view=audit",
+    "personalVault": "?mode=wallet",
+    "verifiedProofs": "?mode=proofs",
+    "inspectAnyVault": "?mode=inspect&network=mainnet&vault=<CONTRACT_ID>&mux=1042,2001"
+  },
+  "selectors": {
+    "modeDemo": "[data-testid='mode-demo']",
+    "modeWallet": "[data-testid='mode-wallet']",
+    "modeProofs": "[data-testid='mode-proofs']",
+    "runAll": "[data-testid='btn-run-all']",
+    "pauseSuite": "[data-testid='btn-pause-suite']",
+    "toggleAuditSheet": "[data-testid='toggle-audit-sheet']",
+    "scorecard": "[data-testid='judge-scorecard']",
+    "exportReport": "[data-testid='btn-export-report']",
+    "reportJsonPre": "#mux204-verification-json-inline"
+  },
+  "reportSchema": "mux204.verification-report.v1",
+  "steps": [
+    { "id": "S01", "phase": 1, "kind": "positive", "expectedError": null, "name": "Deploy Isolated Vault & Verify Bytecode" },
+    { "id": "S02", "phase": 1, "kind": "positive", "expectedError": null, "name": "Deposit 50 XLM + 25 TUSD Into Zero-Rent W... #1042" },
+    { "id": "S03", "phase": 1, "kind": "defense", "expectedError": "UNTRUSTED_CONTRACT_ID", "name": "Deflect Forged Token Event (CAP-0067 Allowlist)" },
+    { "id": "S04", "phase": 1, "kind": "positive", "expectedError": null, "name": "Record Classical Ed25519 Operator Baseline" },
+    { "id": "S05", "phase": 1, "kind": "positive", "expectedError": null, "name": "Internal Sub-Account Transfer (#1042 to #2001)" },
+    { "id": "S06", "phase": 2, "kind": "positive", "expectedError": null, "name": "One Transaction Retires Classical Vault Keys" },
+    { "id": "S07", "phase": 2, "kind": "defense", "expectedError": "Error(Contract, #8) PqOnlyModeActive", "name": "Classical Ed25519 Rejected After Lockdown" },
+    { "id": "S08", "phase": 2, "kind": "defense", "expectedError": "Error(Contract, #4) DirectExternalCallForbidden", "name": "Direct External SAC.transfer Bypass Blocked" },
+    { "id": "S09", "phase": 3, "kind": "positive", "expectedError": null, "name": "3,309 Bytes of Lattice Math. Pure ML-DSA-65 Payout." },
+    { "id": "S10", "phase": 3, "kind": "positive", "expectedError": null, "name": "Bounded ML-DSA-44 Daily Payouts & Cost Delta" },
+    { "id": "S11", "phase": 3, "kind": "defense", "expectedError": "Error(Contract, #13) PerTxCapExceeded", "name": "Operator Over Per-Tx Spend Cap Rejected" },
+    { "id": "S12", "phase": 4, "kind": "hybrid-defense", "expectedError": "Error(Contract, #37) UpgradeTimelocked", "name": "7-Day Upgrade Timelock & Premature Execute Defense" },
+    { "id": "S13", "phase": 4, "kind": "positive", "expectedError": null, "name": "Regulated Asset Clawback & Solvency Restoration" },
+    { "id": "S14", "phase": 5, "kind": "positive", "expectedError": "Error(Contract, #6) InvalidSigner", "name": "32 Bytes On-Chain. Total Recovery on Demand." },
+    { "id": "S15", "phase": 5, "kind": "offline", "expectedError": null, "name": "Offline CAP-0084 W... StrKey Caliper" }
+  ]
+}

@@ -202,7 +202,13 @@ export async function fetchCloseTimeMsForLedger(server, ledgerSeq) {
 
 export async function readVaultMetricsSnapshot(
   server,
-  { vaultId = PINNED_VAULT_ID, xlmSacId = PINNED_XLM_SAC_ID, tusdSacId = PINNED_TUSD_SAC_ID, muxId = 1042n } = {},
+  {
+    vaultId = PINNED_VAULT_ID,
+    xlmSacId = PINNED_XLM_SAC_ID,
+    tusdSacId = PINNED_TUSD_SAC_ID,
+    muxId = 1042n,
+    secondaryMuxId = 2001n,
+  } = {},
 ) {
   const [
     pqOnlyMode,
@@ -211,6 +217,7 @@ export async function readVaultMetricsSnapshot(
     upgradesFrozen,
     subXlm1042,
     subTusd1042,
+    subXlm2001,
     allocXlm,
     allocTusd,
     sacXlm,
@@ -223,6 +230,7 @@ export async function readVaultMetricsSnapshot(
     queryReadOnly(server, vaultId, "upgrades_frozen"),
     queryReadOnly(server, vaultId, "sub_balance", [scU64(muxId), scAddr(xlmSacId)]),
     queryReadOnly(server, vaultId, "sub_balance", [scU64(muxId), scAddr(tusdSacId)]),
+    queryReadOnly(server, vaultId, "sub_balance", [scU64(secondaryMuxId), scAddr(xlmSacId)]),
     queryReadOnly(server, vaultId, "total_allocated", [scAddr(xlmSacId)]),
     queryReadOnly(server, vaultId, "total_allocated", [scAddr(tusdSacId)]),
     queryReadOnly(server, xlmSacId, "balance", [scAddr(vaultId)]),
@@ -263,6 +271,7 @@ export async function readVaultMetricsSnapshot(
     ttlLedgers: instanceMeta.ttlLedgers,
     subXlm1042: BigInt(subXlm1042 ?? 0),
     subTusd1042: BigInt(subTusd1042 ?? 0),
+    subXlm2001: BigInt(subXlm2001 ?? 0),
     allocXlm: allocXlmBi,
     allocTusd: allocTusdBi,
     sacXlm: sacXlmBi,
@@ -1368,4 +1377,28 @@ export async function runClawbackAndReconcile(
   });
   const finalState = await refreshSessionState(session);
   return { clawbackTx, deficitState, reconcileTx, finalState };
+}
+
+export async function runInternalSubTransfer(
+  session,
+  { fromMuxId = 1042n, toMuxId = 2001n, asset = "XLM", amountStroops = 50_000_000n } = {},
+  onStage,
+) {
+  const sacId = asset === "TUSD" ? session.tusdSacId : session.xlmSacId;
+  const sov = activeSovereignConfig(session);
+  const res = await invokeVaultTx(session, {
+    method: "transfer_sub",
+    args: [scU64(fromMuxId), scU64(toMuxId), scAddr(sacId), scI128(amountStroops)],
+    signer: sov,
+    onStage,
+  });
+  await refreshSessionState(session);
+  return res;
+}
+
+export function resyncDeployerSequence(session) {
+  const pk = session?.keys?.deployerKp?.publicKey?.();
+  if (pk && session?._highWaterSeq instanceof Map) {
+    session._highWaterSeq.delete(pk);
+  }
 }

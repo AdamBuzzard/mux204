@@ -177,7 +177,7 @@ function renderMainnetCanaryModeHtml(state) {
         }>
           ${state.mainnetRefreshInFlight ? "Refreshing…" : "Refresh Mainnet Clock"}
         </button>
-        <button id="btn-jump-inspect-mainnet" type="button" class="btn btn-primary btn-compact">
+        <button id="btn-jump-inspect-mainnet" type="button" class="btn btn-secondary btn-compact">
           Open Live Mainnet Vault Inspector →
         </button>
       </div>

@@ -6,187 +6,209 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <script src="./theme-init.js"></script>
-    <title>mux204 — Protocol 30 Q-Day Treasury Terminal</title>
+    <title>mux204 — Protocol 30 Post-Quantum Treasury</title>
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2309090b'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='5' fill='none' stroke='%2310b981' stroke-width='2'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='ui-monospace,monospace' font-size='12' font-weight='700' fill='%2334d399'%3E204%3C/text%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111113'/%3E%3Crect x='1.5' y='1.5' width='29' height='29' rx='6.5' fill='none' stroke='%233ed69f' stroke-width='1.5'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='ui-monospace,monospace' font-size='11' font-weight='700' fill='%23f5f5f7'%3E204%3C/text%3E%3C/svg%3E"
     />
     <meta
       name="description"
-      content="Zero-wallet Protocol 30 omnibus smart-contract treasury terminal demonstrating CAP-0084 W... virtual sub-accounts and NIST FIPS 204 ML-DSA authorization on Stellar."
+      content="Stellar Protocol 30 post-quantum omnibus treasury demonstrating CAP-0084 W... sub-accounts, CAP-0067 reconciliation, and NIST FIPS 204 ML-DSA authorization inside __check_auth."
     />
   </head>
   <body>
     <a href="#main-content" class="skip-link">Skip to main content</a>
 
     <header class="site-header">
-      <div class="container header-inner">
-        <div class="brand-group">
-          <span class="brand-mark" aria-hidden="true">mux204</span>
-          <span class="brand-divider" aria-hidden="true">/</span>
-          <span class="brand-subtitle">Protocol 30 Q-Day Treasury Terminal</span>
-          <span class="badge badge-neutral">Mainnet &amp; Testnet</span>
+      <div class="shell-container header-inner">
+        <div class="brand-lockup">
+          <svg class="brand-glyph" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="2" width="20" height="20" rx="5" class="brand-glyph-frame" />
+            <rect x="7" y="7" width="4" height="4" rx="1" class="brand-glyph-dot" />
+            <rect x="13" y="7" width="4" height="4" rx="1" class="brand-glyph-muted" />
+            <rect x="7" y="13" width="4" height="4" rx="1" class="brand-glyph-muted" />
+            <rect x="13" y="13" width="4" height="4" rx="1" class="brand-glyph-dot" />
+          </svg>
+          <span class="brand-mark">mux204</span>
+          <span class="brand-divider" aria-hidden="true">·</span>
+          <span class="brand-subtitle">Protocol 30</span>
         </div>
 
-        <nav class="header-actions" aria-label="Primary actions">
+        <div
+          id="top-mode-tablist"
+          class="mode-rail"
+          role="tablist"
+          focusgroup="tablist nomemory"
+          aria-label="Workspace mode"
+        >
+          <button
+            type="button"
+            role="tab"
+            id="mode-tab-demo"
+            class="mode-tab"
+            data-testid="mode-demo"
+            data-mode="demo"
+            aria-selected="true"
+            tabindex="0"
+            focusgroupstart
+          >
+            Showroom
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="mode-tab-wallet"
+            class="mode-tab"
+            data-testid="mode-wallet"
+            data-mode="wallet"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Personal Vault
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="mode-tab-proofs"
+            class="mode-tab"
+            data-testid="mode-proofs"
+            data-mode="proofs"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            Proofs
+          </button>
+        </div>
+
+        <nav class="header-utils" aria-label="Primary utilities">
+          <span class="ledger-pill-desktop" id="live-ledger-clock" aria-live="polite">
+            <span class="ledger-dot" aria-hidden="true"></span>
+            <span class="num">Syncing…</span>
+          </span>
+          <button
+            id="btn-open-report-dialog"
+            type="button"
+            class="btn-detent"
+            aria-label="Open Verification Report JSON"
+          >
+            Report
+          </button>
           <a
             href="https://github.com/AdamBuzzard/mux204"
             target="_blank"
             rel="noopener noreferrer"
-            class="header-link"
+            class="btn-detent"
           >
-            GitHub Repo
+            GitHub
           </a>
           <button
             id="theme-toggle"
             type="button"
-            class="btn btn-secondary btn-compact"
+            class="btn-detent"
             aria-label="Toggle color theme"
           >
-            <span class="theme-label-to-light">Light mode</span>
-            <span class="theme-label-to-dark">Dark mode</span>
+            <span class="theme-label-to-light">Light</span>
+            <span class="theme-label-to-dark">Dark</span>
           </button>
         </nav>
       </div>
     </header>
 
-    <main id="main-content" class="container main-shell">
-      <section class="hero-panel" aria-labelledby="hero-heading">
-        <div class="hero-copy">
-          <p class="eyebrow">
-            Protocol 30 ("Bell") • CAP-0084 <code>W...</code> • CAP-0067 Reconciliation • CAP-0087
-            FIPS 204 <code>ML-DSA</code> • CAP-0088 ms Ledger Clocks
-          </p>
-          <h1 id="hero-heading">Post-Quantum Omnibus Treasury on Stellar Protocol 30</h1>
-          <p class="lead">
-            Route deposits across unlimited zero-rent <code>W...</code> sub-accounts in one Soroban
-            vault, execute Hybrid (<code>Ed25519 + ML-DSA-65</code>) or pure <code>ML-DSA</code>
-            payouts, and lock down classical Ed25519 keys in one transaction.
-          </p>
-        </div>
+    <main
+      id="main-content"
+      class="shell-container main-shell"
+      data-mux204-mode="demo"
+      data-suite-status="idle"
+      data-suite-passed="0"
+      data-suite-total="15"
+    >
+      <div
+        id="panel-demo"
+        role="tabpanel"
+        aria-labelledby="mode-tab-demo"
+        class="mode-panel"
+      >
+        <div id="showroom-content"></div>
+      </div>
 
-        <div class="launch-card" aria-live="polite">
-          <div class="launch-card-header">
-            <span class="badge badge-emerald" id="session-badge">● READ-ONLY PROOF PINNED</span>
-            <span class="mono-meta" id="live-ledger-clock">Ledger closeMs: syncing…</span>
-          </div>
-          <p class="launch-note" id="session-summary">
-            Read-only Testnet telemetry connected. Start an ephemeral WebCrypto CSPRNG session to
-            sign live Testnet <code>ML-DSA-44/65/87</code> transactions in browser RAM — no wallet
-            extension required.
-          </p>
-          <div class="launch-actions">
-            <button id="btn-launch-session" type="button" class="btn btn-primary">
-              Deploy Ephemeral Testnet Vault
-            </button>
-            <a id="link-jump-step1" href="#terminal-tablist" class="btn btn-secondary" hidden>
-              Jump to Step 1 ↓
-            </a>
-          </div>
-          <div id="launch-progress" class="stage-strip" hidden></div>
-        </div>
-      </section>
+      <div
+        id="panel-wallet"
+        role="tabpanel"
+        aria-labelledby="mode-tab-wallet"
+        class="mode-panel"
+        hidden
+      >
+        <div id="wallet-content"></div>
+      </div>
 
-      <section id="pinned-proof-section" class="panel" aria-labelledby="pinned-heading"></section>
+      <div
+        id="panel-proofs"
+        role="tabpanel"
+        aria-labelledby="mode-tab-proofs"
+        class="mode-panel"
+        hidden
+      >
+        <section id="pinned-proof-section" class="proofs-surface" aria-labelledby="pinned-heading"></section>
+      </div>
 
-      <section class="workspace-tabs" aria-label="Treasury interactive terminal">
-        <div
-          id="terminal-tablist"
-          class="tablist"
-          role="tablist"
-          focusgroup="tablist nomemory"
-          aria-label="Terminal views"
-        >
-          <button
-            type="button"
-            role="tab"
-            id="tab-rail"
-            aria-selected="true"
-            tabindex="0"
-            focusgroupstart
-          >
-            Q-Day Walkthrough (3 Steps)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="tab-inspector"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            Policy, Recovery &amp; W... Inspector
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="tab-wallet"
-            aria-selected="false"
-            tabindex="-1"
-          >
-            My Vault (Wallet Mode)
-          </button>
-        </div>
-
-        <div
-          id="panel-rail"
-          role="tabpanel"
-          aria-labelledby="tab-rail"
-          class="tabpanel"
-        >
-          <div id="rail-content" class="panel-inner"></div>
-        </div>
-
-        <div
-          id="panel-inspector"
-          role="tabpanel"
-          aria-labelledby="tab-inspector"
-          class="tabpanel"
-          hidden="until-found"
-        >
-          <div id="inspector-content" class="panel-inner"></div>
-        </div>
-
-        <div
-          id="panel-wallet"
-          role="tabpanel"
-          aria-labelledby="tab-wallet"
-          class="tabpanel"
-          hidden="until-found"
-        >
-          <div id="wallet-content" class="panel-inner"></div>
-        </div>
-      </section>
-
-      <section class="panel" aria-labelledby="log-heading">
-        <div class="panel-head-row">
-          <div>
-            <h2 id="log-heading">Live Execution Ledger &amp; Two-Pass Stage Trace</h2>
-            <p class="muted-text">
-              Real Stellar Testnet / Mainnet transactions signed in browser RAM — never persisted, never
-              logged as secret seeds.
+      <details id="execution-ledger-drawer" class="ledger-drawer">
+        <summary class="ledger-drawer-summary">
+          <span class="ledger-summary-left">
+            <span class="placard-label">EXECUTION LEDGER</span>
+            <span id="ledger-count-badge" class="badge badge-neutral num">0 events</span>
+          </span>
+          <span id="pipeline-indicator" class="pipeline-strip" aria-live="polite">
+            <span class="beat-pill">Ready</span>
+          </span>
+        </summary>
+        <div class="ledger-drawer-body">
+          <div id="tx-receipt-log" class="receipt-log" aria-live="polite">
+            <p class="diff-caption">
+              No session transactions yet. Start the Guided Proof Tour in Showroom to record live Stellar Testnet receipts.
             </p>
           </div>
-          <div id="pipeline-indicator" class="pipeline-strip" aria-live="polite">
-            <span class="stage-pill">Pipeline: Idle</span>
-          </div>
         </div>
-        <div id="tx-receipt-log" class="receipt-log" aria-live="polite">
-          <p class="muted-text">
-            No ephemeral transactions yet. Click <strong>Deploy Ephemeral Testnet Vault</strong>
-            above or inspect the pinned proof transactions in the telemetry table.
-          </p>
-        </div>
-      </section>
+      </details>
     </main>
 
+    <dialog id="report-dialog" class="showroom-dialog" aria-labelledby="report-dialog-title">
+      <div class="dialog-header">
+        <div>
+          <span class="placard-label">MACHINE-READABLE VERIFICATION BUNDLE</span>
+          <h2 id="report-dialog-title" class="dialog-title">mux204.verification-report.v1</h2>
+        </div>
+        <button type="button" id="btn-close-report-dialog" class="btn-detent" aria-label="Close report dialog">
+          Close
+        </button>
+      </div>
+      <p class="diff-caption">
+        Strict public-field projection — contains live transaction hashes, ledger clocks, CPU/byte telemetry, witness sizes, and contract error unwraps. Zero secret seeds are ever included.
+      </p>
+      <div class="btn-cluster dialog-actions">
+        <button type="button" class="btn btn-primary btn-compact" data-copy-report="true">Copy JSON</button>
+        <button type="button" class="btn btn-secondary btn-compact" data-download-report="true">Download .json</button>
+      </div>
+      <pre id="mux204-verification-json" class="diff-code hex-matrix dialog-json-pre"></pre>
+    </dialog>
+
+    <dialog id="mobile-index-dialog" class="showroom-dialog" aria-labelledby="mobile-index-title">
+      <div class="dialog-header">
+        <h2 id="mobile-index-title" class="dialog-title">Exhibit Index (15 Proofs)</h2>
+        <button type="button" id="btn-close-mobile-index" class="btn-detent" aria-label="Close exhibit index">
+          Done
+        </button>
+      </div>
+      <div id="mobile-index-content"></div>
+    </dialog>
+
     <footer class="site-footer">
-      <div class="container footer-inner">
+      <div class="shell-container footer-inner">
         <p class="footer-note">
           <code>mux204</code> — Clean-room MIT / Apache-2.0 • Build target:
           <code>soroban-sdk 30.0.0</code> (<code>wasm32v1-none</code>) • Unaudited prototype •
-          Protocol 30 Boundary: outer Stellar fee-payer envelopes remain Ed25519 while treasury
-          principal is gated inside <code>__check_auth</code> by FIPS 204 <code>ML-DSA</code>.
+          Protocol 30 Boundary: outer Stellar fee-payer envelopes remain classical Ed25519 while treasury
+          principal and policy rules are enforced inside <code>__check_auth</code> by NIST FIPS 204 <code>ML-DSA</code>.
         </p>
       </div>
     </footer>

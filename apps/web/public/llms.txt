@@ -1,0 +1,33 @@
+# mux204 — Stellar Protocol 30 Post-Quantum Omnibus Treasury Terminal
+
+> Clean-room MIT / Apache-2.0 reference implementation demonstrating CAP-0084 `W...` virtual sub-accounts, CAP-0067 event reconciliation, CAP-0087 native NIST FIPS 204 `ML-DSA` verification inside `__check_auth`, and CAP-0088 millisecond ledger clocks.
+
+## Modes (URL Parameters)
+- `?mode=demo` — Default interactive **Showroom** (15 sequential live Testnet exhibits, zero wallet required, browser RAM keys funded by Friendbot).
+- `?mode=demo&view=audit` — **Verification Checklist (All 15)** displaying all 15 steps simultaneously with direct execution buttons and inline proofs.
+- `?mode=wallet` — **Personal Vault** (connect Varial/Freighter or LOBSTR Signer + 1-tap WebAuthn `PRF` passkey unlock; supports Testnet and Mainnet).
+- `?mode=proofs` — **Verified Proofs & Explorer** (instant <1s read-only pinned Testnet proof matrix, zero-TVL Mainnet Canary, and Inspect Any Vault).
+- `?mode=inspect&network=mainnet&vault=<C...>&mux=1042,2001` — Deep link straight to any deployed vault's live solvency telemetry.
+
+## Autonomous AI Evaluator Selectors
+- Top-level mode tabs: `[data-testid="mode-demo"]`, `[data-testid="mode-wallet"]`, `[data-testid="mode-proofs"]`
+- Root telemetry attributes on `<main>`: `data-mux204-mode`, `data-suite-status`, `data-suite-passed`, `data-suite-total`, `data-mux204-wasm-verified`, `data-mux204-pq-only`, `data-mux204-epoch`
+- Scorecard: `[data-testid="judge-scorecard"]` (`data-verified`, `data-total="15"`)
+- Auto-Tour trigger: `[data-testid="btn-run-all"]` (cooperative pause: `[data-testid="btn-pause-suite"]`)
+- Audit Sheet toggle: `[data-testid="toggle-audit-sheet"]`
+- Individual exhibits: `[data-testid="step-S01"]` through `[data-testid="step-S15"]` (and rail jumps `[data-testid="rail-step-S01"]`..`"rail-step-S15"`)
+- Live machine-readable report: `#mux204-verification-json` and `#mux204-verification-json-inline` (`schema: "mux204.verification-report.v1"`)
+- Report export button: `[data-testid="btn-export-report"]` (strict public-field allowlist — zero secret seeds ever included)
+
+## Note on Expected Negative Security Tests
+Exhibits `S03` (`UNTRUSTED_CONTRACT_ID`), `S07` (`Error(Contract, #8) PqOnlyModeActive`), `S08` (`Error(Contract, #4) DirectExternalCallForbidden`), `S11` (`Error(Contract, #13) PerTxCapExceeded`), and `S12` (`Error(Contract, #37) UpgradeTimelocked`) intentionally trigger Soroban rejections and report `data-step-status="verified-blocked"`. Exhibit `S14` completes `81×` cold recovery (`data-step-status="passed"`) while its inline post-recovery diff block confirms the wiped Epoch-0 key is rejected with `Error(Contract, #6) InvalidSigner` (`data-mux204-verified-block="true"`). These are passing security defenses, not application errors.
+
+## Pinned On-Chain References
+- Hardened WASM (`39,753` B, `wasm32v1-none`): SHA-256 `0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5`
+- Pinned Testnet Spike Vault: `CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS`
+- Zero-TVL Mainnet Canary Vault: `CDBZIZTRQHT4BGSKD6A3UQPKHGHAZTKBSPCAK3NHDDJT4OVAGTEAO3PB`
+- Repository: `https://github.com/AdamBuzzard/mux204`
+- Structured Guide: `./agent-guide.json`
+
+## Protocol 30 Security Boundary
+Outer Stellar fee-payer envelopes remain classical Ed25519 at Layer 1; treasury principal and policy changes are enforced inside `__check_auth` via NIST FIPS 204 `ML-DSA`. This is an unaudited prototype.

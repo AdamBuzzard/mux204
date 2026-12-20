@@ -15,11 +15,11 @@ export function renderProofMatrixTableHtml(rows, { caption, network = "testnet" 
     .map((row) => {
       const badgeClass =
         row.outcomeTone === "crimson"
-          ? "badge-crimson"
+          ? "badge-defense"
           : row.outcomeTone === "amber"
             ? "badge-amber"
             : "badge-emerald";
-      const symbol = row.outcomeTone === "crimson" ? "✕" : row.outcomeTone === "amber" ? "◆" : "✓";
+      const symbol = row.outcomeTone === "crimson" ? "✓" : row.outcomeTone === "amber" ? "◆" : "✓";
       const proofLink = row.txHash
         ? `<a href="${explorerTxUrl(row.txHash, network)}" target="_blank" rel="noopener noreferrer" class="num">${escapeHtml(
             shortStr(row.txHash, 8, 8),

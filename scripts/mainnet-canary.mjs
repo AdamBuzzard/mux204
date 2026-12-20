@@ -23,6 +23,7 @@ import {
   CTX_SOVEREIGN,
   OPERATOR_SCHEME,
   PQ_SCHEME,
+  RestoreRequiredError,
   buildCap67DepositFilters,
   bytesToHex,
   createFailoverRpcServer,
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     xlmCap: 500_000_000n,
     usdcCap: 500_000_000n,
     keyfileOut: "",
+    payerKeyfile: "",
     preflightOnly: false,
   };
 
@@ -104,6 +106,9 @@ function parseArgs(argv) {
         break;
       case "--keyfile-out":
         opts.keyfileOut = next();
+        break;
+      case "--payer-keyfile":
+        opts.payerKeyfile = next();
         break;
       case "--preflight-only":
         opts.preflightOnly = true;
@@ -172,6 +177,7 @@ Options:
   --xlm-cap <stroops>             deploy-treasury per-tx ML-DSA-44 XLM cap (default: 500000000 = 50 XLM)
   --usdc-cap <stroops>            deploy-treasury per-tx ML-DSA-44 secondary asset cap (default: 500000000)
   --keyfile-out <abs-path>        Required for deploy-treasury; must be outside this repository
+  --payer-keyfile <abs-path>      Mainnet payer JSON ({ secretKey }) outside repo, mode 0600
   --preflight-only                Verify RPC health, CAP-0088 headerXdr, feeStats, and WASM hash only
 `);
 }
@@ -283,15 +289,22 @@ async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
   }
   const txHash = bytesToHex(tx.hash());
   const txBytes = tx.toEnvelope().toXdr().length;
-  const sent = await server.sendTransaction(tx);
-  if (sent.status === "ERROR") {
-    throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
-  }
-  if (sent.status !== "PENDING" && sent.status !== "DUPLICATE" && sent.status !== "TRY_AGAIN_LATER") {
+  for (let sendAttempt = 1; sendAttempt <= 4; sendAttempt++) {
+    const sent = await server.sendTransaction(tx);
+    if (sent.status === "ERROR") {
+      throw new Error(`sendTransaction ERROR (${txHash}): ${JSON.stringify(sent.errorResult ?? sent)}`);
+    }
+    if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
+      break;
+    }
+    if (sent.status === "TRY_AGAIN_LATER") {
+      if (sendAttempt === 4) {
+        throw new Error(`RPC congestion TRY_AGAIN_LATER after 4 attempts for ${txHash}`);
+      }
+      await new Promise((r) => setTimeout(r, 1500 * sendAttempt));
+      continue;
+    }
     throw new Error(`Unexpected sendTransaction status "${sent.status}" (${txHash})`);
-  }
-  if (sent.status === "TRY_AGAIN_LATER") {
-    throw new Error(`RPC congestion TRY_AGAIN_LATER for ${txHash}; retry with higher fee`);
   }
   if (seqMap && tx.source) {
     recordSubmittedSeq(tx, tx.source, seqMap);
@@ -353,6 +366,19 @@ async function queryReadOnly(server, contractId, callerPublicKey, method, args, 
   return scValToNative(sim.result.retval);
 }
 
+async function restoreFootprint(server, feePayerKp, restorePreamble, networkPassphrase, fee, seqMap) {
+  const account = await loadSyncedAccount(server, feePayerKp.publicKey(), seqMap);
+  const tx = new TransactionBuilder(account, {
+    fee: String(fee),
+    networkPassphrase,
+  })
+    .addOperation(Operation.restoreFootprint({}))
+    .setSorobanData(restorePreamble.transactionData.build())
+    .setTimeout(60)
+    .build();
+  await sendAndConfirm(server, tx, [feePayerKp], seqMap);
+}
+
 async function invokeWithVaultAuth(
   server,
   {
@@ -366,32 +392,49 @@ async function invokeWithVaultAuth(
     seqMap,
   },
 ) {
-  const sourceAccount = await loadSyncedAccount(server, feePayerKp.publicKey(), seqMap);
-  const tx = new TransactionBuilder(sourceAccount, {
-    fee: String(inclusionFeeStroops),
-    networkPassphrase,
-  })
-    .addOperation(new Contract(vaultContractId).call(method, ...args))
-    .setTimeout(60)
-    .build();
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const sourceAccount = await loadSyncedAccount(server, feePayerKp.publicKey(), seqMap);
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: String(inclusionFeeStroops),
+      networkPassphrase,
+    })
+      .addOperation(new Contract(vaultContractId).call(method, ...args))
+      .setTimeout(60)
+      .build();
 
-  const prepared = await prepareAndSignPqTransaction({
-    server,
-    tx,
-    vaultContractId,
-    signPayload,
-    feePayerKeypair: feePayerKp,
-    networkPassphrase,
-  });
+    try {
+      const prepared = await prepareAndSignPqTransaction({
+        server,
+        tx,
+        vaultContractId,
+        signPayload,
+        feePayerKeypair: feePayerKp,
+        networkPassphrase,
+      });
 
-  const confirmed = await sendAndConfirm(server, prepared.tx, [], seqMap);
-  assert.equal(confirmed.txBytes, prepared.txBytes);
-  return {
-    ...confirmed,
-    cpuInstructions: prepared.cpuInstructions,
-    minResourceFee: prepared.minResourceFee,
-    totalFeeStroops: prepared.totalFeeStroops,
-  };
+      const confirmed = await sendAndConfirm(server, prepared.tx, [], seqMap);
+      assert.equal(confirmed.txBytes, prepared.txBytes);
+      return {
+        ...confirmed,
+        cpuInstructions: prepared.cpuInstructions,
+        minResourceFee: prepared.minResourceFee,
+        totalFeeStroops: prepared.totalFeeStroops,
+      };
+    } catch (err) {
+      if (err instanceof RestoreRequiredError && attempt === 1) {
+        await restoreFootprint(
+          server,
+          feePayerKp,
+          err.restorePreamble,
+          networkPassphrase,
+          inclusionFeeStroops,
+          seqMap,
+        );
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function isWasmCachedOnChain(server, wasmHash) {
@@ -422,12 +465,11 @@ async function querySacBalanceSafe(server, sacId, holderAddr, networkPassphrase)
   }
 }
 
-async function pollCap67Deposits(server, { startLedger, endLedger, vaultContractId, allowedSacIds }) {
-  for (let attempt = 1; attempt <= 5; attempt++) {
+async function pollCap67Deposits(server, { startLedger, vaultContractId, allowedSacIds }) {
+  for (let attempt = 1; attempt <= 8; attempt++) {
     try {
       const eventsRes = await server.getEvents({
         startLedger,
-        endLedger: endLedger + attempt,
         filters: buildCap67DepositFilters({ vaultContractId, allowedSacIds }),
         limit: 50,
       });
@@ -439,7 +481,7 @@ async function pollCap67Deposits(server, { startLedger, endLedger, vaultContract
         return parsed;
       }
     } catch (err) {
-      if (attempt === 5) throw err;
+      if (attempt === 8) throw err;
     }
     await new Promise((r) => setTimeout(r, 1500));
   }
@@ -500,12 +542,16 @@ async function main() {
   const wasmHashHex = bytesToHex(wasmHash);
 
   let resolvedKeyfileOut = "";
+  let resolvedPayerKeyfile = "";
   const customAsset = parseCustomAsset(opts.asset || process.env.STELLAR_CANARY_ASSET || "");
   if (opts.mode === "deploy-treasury") {
     if (!opts.keyfileOut) {
       throw new Error("--keyfile-out <abs-path-outside-repo> is required for --mode deploy-treasury");
     }
     resolvedKeyfileOut = assertOutsideRepo(opts.keyfileOut);
+  }
+  if (opts.payerKeyfile) {
+    resolvedPayerKeyfile = assertOutsideRepo(opts.payerKeyfile);
   }
 
   const server = createFailoverRpcServer(rpcUrls);
@@ -529,9 +575,31 @@ async function main() {
     let deployerKp;
     let returnAddr;
     if (isMainnet) {
-      const secret = process.env.STELLAR_MAINNET_SECRET_KEY ?? "";
+      let secret = "";
+      if (resolvedPayerKeyfile) {
+        if (!fs.existsSync(resolvedPayerKeyfile)) {
+          throw new Error(`Payer keyfile not found: ${resolvedPayerKeyfile}`);
+        }
+        const stat = fs.statSync(resolvedPayerKeyfile);
+        if ((stat.mode & 0o077) !== 0) {
+          console.error(
+            `[warn] Payer keyfile ${resolvedPayerKeyfile} permissions (${(stat.mode & 0o777).toString(
+              8,
+            )}) are looser than 0600. Run: chmod 600 "${resolvedPayerKeyfile}"`,
+          );
+        }
+        const parsed = JSON.parse(fs.readFileSync(resolvedPayerKeyfile, "utf8"));
+        secret = typeof parsed?.secretKey === "string" ? parsed.secretKey.trim() : "";
+        if (!secret) {
+          throw new Error(`Payer keyfile missing secretKey field: ${resolvedPayerKeyfile}`);
+        }
+      } else {
+        secret = (process.env.STELLAR_MAINNET_SECRET_KEY ?? "").trim();
+      }
       if (!secret) {
-        throw new Error("Mainnet execution requires STELLAR_MAINNET_SECRET_KEY environment variable");
+        throw new Error(
+          "Mainnet execution requires --payer-keyfile <abs-path-outside-repo> or STELLAR_MAINNET_SECRET_KEY environment variable",
+        );
       }
       deployerKp = Keypair.fromSecret(secret);
       edKeypairs.push(deployerKp);
@@ -564,9 +632,10 @@ async function main() {
       seqMap,
     };
 
+    let uploadTx = null;
     if (!wasmAlreadyCached) {
       console.log("[deploy] Uploading mux204.wasm bytecode...");
-      await submitStandardOp(
+      uploadTx = await submitStandardOp(
         server,
         deployerKp,
         Operation.uploadContractWasm({ wasm: wasmBytes }),
@@ -773,8 +842,13 @@ async function main() {
       sampleW1042: w1042,
       wasmHashHex,
       deployTxHash: deployTx.txHash,
+      preflight,
       assets: assets.map((a) => ({ symbol: a.symbol, sacId: a.sacId, amount: a.amount.toString() })),
-      txs: {},
+      txs: {
+        uploadWasm: uploadTx,
+        deploy: deployTx,
+        setOperator: setOpTx,
+      },
     };
 
     for (const a of assets) {

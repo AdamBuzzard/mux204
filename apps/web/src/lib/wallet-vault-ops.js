@@ -40,8 +40,11 @@ import {
   TESTNET_USDC_SAC_ID,
   TESTNET_XLM_SAC_ID,
 } from "./constants.js";
+import { formatWalletError } from "./format.js";
 import { filterAllowedRpcUrl } from "./wallet-adapters.js";
 import { queryReadOnly } from "./stellar-client.js";
+
+export { formatWalletError };
 
 const scU64 = (n) => xdr.ScVal.scvU64(xdr.Uint64.fromString(String(n)));
 const scI128 = (n) => nativeToScVal(BigInt(n), { type: "i128" });
@@ -272,7 +275,7 @@ async function pollConfirmed(server, txHash) {
     }
     await sleep(1500);
   }
-  const suffix = lastErr ? ` (last RPC error: ${lastErr instanceof Error ? lastErr.message : String(lastErr)})` : "";
+  const suffix = lastErr ? ` (last RPC error: ${formatWalletError(lastErr)})` : "";
   throw new Error(`Timed out confirming transaction ${txHash}${suffix}`);
 }
 
@@ -616,7 +619,10 @@ function hasMoreEventPages(res, seenCursors, fallbackLatestLedger) {
   return false;
 }
 
-export async function walletScanUnattributedDeposits(server, { vaultId, network }) {
+export async function walletScanUnattributedDeposits(
+  server,
+  { vaultId, network, lookbackLedgers = 1_500, chunkSize = 1_500 },
+) {
   const networkPassphrase = getNetworkPassphrase(network);
   const sacs = getCanonicalSacs(network);
   const allowedSacIds = [sacs.XLM, sacs.USDC];
@@ -624,34 +630,48 @@ export async function walletScanUnattributedDeposits(server, { vaultId, network 
     [sacs.XLM, "XLM"],
     [sacs.USDC, "USDC"],
   ]);
+  const filters = buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds });
   const health = await server.getHealth();
   const latest = Number(health.latestLedger);
   const oldest = Number(health.oldestLedger ?? Math.max(1, latest - 10_000));
-  const startLedger = Math.max(oldest, latest - 20_000);
+  const clampedLookback = Math.max(1, Math.floor(Number(lookbackLedgers) || 1_500));
+  const clampedChunk = Math.min(2_000, Math.max(100, Math.floor(Number(chunkSize) || 1_500)));
+  const targetStart = Math.max(oldest, latest - clampedLookback + 1);
 
   const rawEvents = [];
-  const seenCursors = new Set();
-  let cursor = null;
   let truncated = false;
-  const MAX_PAGES = 50;
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const req = {
-      filters: buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds }),
-      limit: 100,
-      ...(cursor ? { cursor } : { startLedger }),
-    };
-    const res = await server.getEvents(req);
-    const pageEvents = res.events ?? [];
-    rawEvents.push(...pageEvents);
-    if (!hasMoreEventPages(res, seenCursors, latest)) {
-      truncated = false;
-      break;
+  const MAX_PAGES_PER_CHUNK = 10;
+
+  let chunkEndExclusive = null;
+  let nextEndInclusive = latest;
+  while (nextEndInclusive >= targetStart) {
+    const chunkStart = Math.max(targetStart, nextEndInclusive - clampedChunk + 1);
+    const seenCursors = new Set();
+    let cursor = null;
+
+    for (let page = 0; page < MAX_PAGES_PER_CHUNK; page++) {
+      const req = cursor
+        ? { filters, limit: 100, cursor }
+        : chunkEndExclusive != null
+          ? { filters, limit: 100, startLedger: chunkStart, endLedger: chunkEndExclusive }
+          : { filters, limit: 100, startLedger: chunkStart };
+      const res = await server.getEvents(req);
+      const pageEvents = res?.events ?? [];
+      if (pageEvents.length) rawEvents.push(...pageEvents);
+      const upperLedger = chunkEndExclusive != null ? chunkEndExclusive - 1 : latest;
+      if (!hasMoreEventPages(res, seenCursors, upperLedger)) {
+        break;
+      }
+      seenCursors.add(res.cursor);
+      cursor = res.cursor;
+      if (page === MAX_PAGES_PER_CHUNK - 1) {
+        truncated = true;
+      }
     }
-    seenCursors.add(res.cursor);
-    cursor = res.cursor;
-    if (page === MAX_PAGES - 1) {
-      truncated = true;
-    }
+
+    if (chunkStart <= targetStart) break;
+    chunkEndExclusive = chunkStart;
+    nextEndInclusive = chunkStart - 1;
   }
 
   const parsed = await parseCap67DepositEvents(rawEvents, {
@@ -680,7 +700,86 @@ export async function walletScanUnattributedDeposits(server, { vaultId, network 
     }
   }
   pending.truncated = truncated;
+  pending.scannedLedgers = Math.max(0, latest - targetStart + 1);
   return pending;
+}
+
+export async function walletLookupPendingDepositByTxHash(
+  server,
+  { vaultId, network, txHash },
+) {
+  const cleanHash = String(txHash ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanHash)) {
+    throw new Error("Enter a valid 64-character hex Stellar transaction hash.");
+  }
+  const txRes = await server.getTransaction(cleanHash);
+  if (!txRes || txRes.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
+    throw new Error(
+      `Transaction ${cleanHash.slice(0, 12)}… was not found on Stellar ${network} RPC (may be outside retention window).`,
+    );
+  }
+  if (txRes.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+    throw new Error(`Transaction ${cleanHash.slice(0, 12)}… did not succeed (status: ${txRes.status}).`);
+  }
+  const ledger = Number(txRes.ledger);
+  if (!Number.isSafeInteger(ledger) || ledger <= 0) {
+    throw new Error("RPC response did not include a valid ledger number for this transaction.");
+  }
+
+  const networkPassphrase = getNetworkPassphrase(network);
+  const sacs = getCanonicalSacs(network);
+  const allowedSacIds = [sacs.XLM, sacs.USDC];
+  const sacToSymbol = new Map([
+    [sacs.XLM, "XLM"],
+    [sacs.USDC, "USDC"],
+  ]);
+  const filters = buildCap67DepositFilters({ vaultContractId: vaultId, allowedSacIds });
+  const rawEvents = [];
+  const seenCursors = new Set();
+  let cursor = null;
+  for (let page = 0; page < 5; page++) {
+    const req = cursor
+      ? { filters, limit: 100, cursor }
+      : { filters, limit: 100, startLedger: ledger, endLedger: ledger + 1 };
+    const res = await server.getEvents(req);
+    const pageEvents = res?.events ?? [];
+    if (pageEvents.length) rawEvents.push(...pageEvents);
+    if (!hasMoreEventPages(res, seenCursors, ledger)) break;
+    seenCursors.add(res.cursor);
+    cursor = res.cursor;
+  }
+
+  const matchingEvents = rawEvents.filter((evt) => String(evt?.txHash || "").toLowerCase() === cleanHash);
+  const parsed = await parseCap67DepositEvents(matchingEvents, {
+    vaultContractId: vaultId,
+    allowedSacIds,
+  });
+
+  const pending = [];
+  const seenRefs = new Set();
+  let alreadyAttributedCount = 0;
+  for (const evt of parsed) {
+    const refHashHex = bytesToHex(evt.refHash);
+    if (seenRefs.has(refHashHex)) continue;
+    seenRefs.add(refHashHex);
+    const attributed = Boolean(
+      await queryReadOnly(server, vaultId, "is_attributed", [scBytes(evt.refHash)], networkPassphrase),
+    );
+    if (attributed) {
+      alreadyAttributedCount += 1;
+      continue;
+    }
+    pending.push({
+      symbol: sacToSymbol.get(evt.sacContractId) || "SAC",
+      sacContractId: evt.sacContractId,
+      muxId: evt.muxId,
+      amount: evt.amount,
+      txHash: evt.txHash,
+      refHash: evt.refHash,
+      refHashHex,
+    });
+  }
+  return { pending, alreadyAttributedCount, ledger };
 }
 
 export async function walletReconcileDeposit(

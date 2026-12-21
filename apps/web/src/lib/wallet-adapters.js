@@ -12,6 +12,7 @@ import {
   deriveVaultKeySuiteFromManageDataTx,
   deriveVaultKeySuiteFromSep53AndPrf,
 } from "@mux204/sdk";
+import { formatWalletError } from "./format.js";
 
 /**
  * Strict CSP-aligned Soroban RPC origin allowlist matching `apps/web/public/_headers`
@@ -47,12 +48,22 @@ export function isFramedUnsafe() {
 
 function unwrapFreighterError(res, fallbackMsg) {
   if (res?.error) {
-    const msg =
-      typeof res.error === "string"
-        ? res.error
-        : res.error?.message || JSON.stringify(res.error);
+    const msg = formatWalletError(res.error);
     throw new Error(msg || fallbackMsg);
   }
+}
+
+export function enhanceLobstrManageDataError(err, networkPassphrase) {
+  const raw = formatWalletError(err);
+  if (/failed local Ed25519 verification|challenge hash mismatch|could not be decoded/i.test(raw)) {
+    const expectedNet = String(networkPassphrase || "").includes("Public Global")
+      ? "Stellar Mainnet (Public)"
+      : "Stellar Testnet";
+    return new Error(
+      `Signed manageData challenge failed verification. LOBSTR Signer ignores app network hints and signs on whichever network is active inside the extension — switch LOBSTR Signer to ${expectedNet} and try again.`,
+    );
+  }
+  return err instanceof Error ? err : new Error(raw);
 }
 
 /**
@@ -234,20 +245,23 @@ export const lobstrAdapter = {
     try {
       signedTxXdr = await lobstrSignTransaction(challengeTx.txXdr);
     } catch (err) {
+      const msg = formatWalletError(err);
       throw new Error(
-        err instanceof Error && err.message
-          ? `LOBSTR Signer cancelled or failed: ${err.message}`
-          : "LOBSTR Signer cancelled challenge signing",
+        msg ? `LOBSTR Signer cancelled or failed: ${msg}` : "LOBSTR Signer cancelled challenge signing",
       );
     }
-    return deriveVaultKeySuiteFromManageDataTx({
-      walletAddress: address,
-      networkPassphrase,
-      vaultSlot,
-      signedTxXdr,
-      passphrase,
-      coldRecoveryHashHex,
-    });
+    try {
+      return await deriveVaultKeySuiteFromManageDataTx({
+        walletAddress: address,
+        networkPassphrase,
+        vaultSlot,
+        signedTxXdr,
+        passphrase,
+        coldRecoveryHashHex,
+      });
+    } catch (err) {
+      throw enhanceLobstrManageDataError(err, networkPassphrase);
+    }
   },
 
   async deriveSuiteWithPrf({ address, networkPassphrase, vaultSlot, prfOutputBytes, coldRecoveryHashHex = "" }) {
@@ -260,20 +274,23 @@ export const lobstrAdapter = {
     try {
       signedTxXdr = await lobstrSignTransaction(challengeTx.txXdr);
     } catch (err) {
+      const msg = formatWalletError(err);
       throw new Error(
-        err instanceof Error && err.message
-          ? `LOBSTR Signer cancelled or failed: ${err.message}`
-          : "LOBSTR Signer cancelled challenge signing",
+        msg ? `LOBSTR Signer cancelled or failed: ${msg}` : "LOBSTR Signer cancelled challenge signing",
       );
     }
-    return deriveVaultKeySuiteFromManageDataAndPrf({
-      walletAddress: address,
-      networkPassphrase,
-      vaultSlot,
-      signedTxXdr,
-      prfOutputBytes,
-      coldRecoveryHashHex,
-    });
+    try {
+      return await deriveVaultKeySuiteFromManageDataAndPrf({
+        walletAddress: address,
+        networkPassphrase,
+        vaultSlot,
+        signedTxXdr,
+        prfOutputBytes,
+        coldRecoveryHashHex,
+      });
+    } catch (err) {
+      throw enhanceLobstrManageDataError(err, networkPassphrase);
+    }
   },
 
   async signL1FeeTx(unsignedXdr) {
@@ -281,10 +298,9 @@ export const lobstrAdapter = {
     try {
       signedTxXdr = await lobstrSignTransaction(unsignedXdr);
     } catch (err) {
+      const msg = formatWalletError(err);
       throw new Error(
-        err instanceof Error && err.message
-          ? `LOBSTR Signer rejected transaction: ${err.message}`
-          : "LOBSTR Signer rejected transaction signing",
+        msg ? `LOBSTR Signer rejected transaction: ${msg}` : "LOBSTR Signer rejected transaction signing",
       );
     }
     if (typeof signedTxXdr !== "string" || !signedTxXdr.trim()) {

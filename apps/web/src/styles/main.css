@@ -2392,6 +2392,24 @@ details[open] > .witness-summary .witness-toggle-label::after {
   background-color: var(--surface-plinth);
 }
 
+.lookup-tx-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.lookup-tx-form .text-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.bucket-id-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .wallet-locked-preview {
   opacity: 0.92;
 }

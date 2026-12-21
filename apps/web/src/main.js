@@ -29,7 +29,15 @@ import {
   TESTNET_XLM_SAC_ID,
   explorerTxUrl,
 } from "./lib/constants.js";
-import { escapeHtml, formatInt, formatPct, formatStroops, shortStr } from "./lib/format.js";
+import {
+  escapeHtml,
+  formatInt,
+  formatPct,
+  formatStroops,
+  formatStroopsPlain,
+  formatWalletError,
+  shortStr,
+} from "./lib/format.js";
 import {
   MISSION_STEPS,
   MISSION_STEP_MAP,
@@ -83,6 +91,7 @@ import {
   walletDeployVault,
   walletDepositToW,
   walletExecuteColdRecovery,
+  walletLookupPendingDepositByTxHash,
   walletReconcileDeposit,
   walletRegisterOperatorAndCaps,
   walletScanUnattributedDeposits,
@@ -170,6 +179,8 @@ const walletState = {
   depositAmount: "0.50",
   pendingDeposits: [],
   depositsScanned: false,
+  lookupTxHash: "",
+  trackedMuxIds: ["1042", "2001"],
   xferFromMux: "1042",
   xferToMux: "2001",
   xferAsset: "XLM",
@@ -200,7 +211,7 @@ function getSafeReportPayload() {
   } catch (err) {
     return {
       report: null,
-      json: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }, null, 2),
+      json: JSON.stringify({ error: formatWalletError(err) }, null, 2),
     };
   }
 }
@@ -380,6 +391,17 @@ function syncSavedPrfCred() {
     : "";
 }
 
+function trackWalletMuxId(muxId) {
+  try {
+    const normalized = BigInt(muxId).toString();
+    if (!walletState.trackedMuxIds.includes(normalized)) {
+      walletState.trackedMuxIds = [...walletState.trackedMuxIds, normalized].slice(-20);
+    }
+  } catch {
+    // Ignore invalid mux_id values.
+  }
+}
+
 function disconnectWallet() {
   zeroizeWalletSuite(null, { markAutoLocked: false });
   _walletSeqMap = new Map();
@@ -393,6 +415,8 @@ function disconnectWallet() {
   walletState.snapshotError = null;
   walletState.pendingDeposits = [];
   walletState.depositsScanned = false;
+  walletState.lookupTxHash = "";
+  walletState.trackedMuxIds = ["1042", "2001"];
   walletState.savedPrfCredId = "";
   walletState.passphraseFallbackOpen = false;
   walletState.coldHashDraft = "";
@@ -587,7 +611,7 @@ function markStageBlocked(err, customLabel = null) {
 }
 
 function markStageFailed(err) {
-  const msg = String(err?.message || err || "Error").replace(/\s+/g, " ").trim();
+  const msg = formatWalletError(err).replace(/\s+/g, " ").trim();
   const label = `Error: ${msg.length > 34 ? `${msg.slice(0, 31)}…` : msg}`;
   const entry = { label, tone: "error" };
   const last = appState.stageTrace[appState.stageTrace.length - 1];
@@ -791,7 +815,7 @@ function wireCodecInputs(root) {
       wireCopyButtons(out);
     } catch (err) {
       out.innerHTML = `<div class="callout callout-crimson" role="alert">${escapeHtml(
-        err instanceof Error ? err.message : String(err),
+        formatWalletError(err),
       )}</div>`;
     }
   };
@@ -1380,7 +1404,7 @@ async function executeMissionStep(stepId, { fromAutoTour = false } = {}) {
     return true;
   } catch (err) {
     resyncDeployerSequence(appState.session);
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = formatWalletError(err);
     appState.stepResults[stepId] = {
       ...(appState.stepResults[stepId] ?? {}),
       status: "failed",
@@ -1593,7 +1617,7 @@ async function loadMainnetStatus() {
               { symbol: "XLM", sacId: PINNED_MAINNET_CANARY.xlmSacId },
               { symbol: "USDC", sacId: PINNED_MAINNET_CANARY.usdcSacId },
             ],
-            muxIds: [1042n, 2001n],
+            muxIds: walletState.trackedMuxIds.map((m) => BigInt(m)),
           })
         : Promise.resolve(null),
     ]);
@@ -1658,7 +1682,7 @@ async function loadInspectedVault() {
       // Ignore restricted history API.
     }
   } catch (err) {
-    appState.inspectError = err instanceof Error ? err.message : String(err);
+    appState.inspectError = formatWalletError(err);
   } finally {
     appState.inspectLoading = false;
     if (appState.monitorMode === "inspect") renderPinnedSection();
@@ -1695,7 +1719,7 @@ async function refreshWalletVaultSnapshot() {
           network: walletState.network,
           vaultId: predicted,
           assets,
-          muxIds: [1042n, 2001n],
+          muxIds: walletState.trackedMuxIds.map((m) => BigInt(m)),
         });
         walletState.snapshot = snap;
         walletState.snapshotError = null;
@@ -1711,7 +1735,7 @@ async function refreshWalletVaultSnapshot() {
         }
       }
     } catch (err) {
-      walletState.snapshotError = err instanceof Error ? err.message : String(err);
+      walletState.snapshotError = formatWalletError(err);
     }
   } finally {
     walletState.snapshotLoading = false;
@@ -1755,6 +1779,8 @@ async function assertActiveWalletConsistency(adapter, { checkAddress = true } = 
       walletState.snapshotError = null;
       walletState.pendingDeposits = [];
       walletState.depositsScanned = false;
+      walletState.lookupTxHash = "";
+      walletState.trackedMuxIds = ["1042", "2001"];
       walletState.coldHashDraft = "";
       syncSavedPrfCred();
       refreshWalletVaultSnapshot().catch(() => {});
@@ -1777,7 +1803,7 @@ async function runWalletBusy(actionName, fn) {
     await fn();
     bumpWalletIdleTimer();
   } catch (err) {
-    walletState.error = err instanceof Error ? err.message : String(err);
+    walletState.error = formatWalletError(err);
     markStageFailed(err);
     announceStatus(`Wallet action failed: ${walletState.error}`);
     addReceipt({
@@ -1810,6 +1836,8 @@ async function handleWalletConnect(adapterId) {
     walletState.wdTo = conn.address;
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
+    walletState.lookupTxHash = "";
+    walletState.trackedMuxIds = ["1042", "2001"];
     walletState.autoLockedReason = null;
     syncSavedPrfCred();
     await syncWalletNetworkCheck(adapter);
@@ -1977,7 +2005,7 @@ function renderWalletTab() {
       try {
         await assertActiveWalletConsistency(adapter);
       } catch (err) {
-        walletState.error = err instanceof Error ? err.message : String(err);
+        walletState.error = formatWalletError(err);
         renderWalletTab();
         return;
       }
@@ -1992,6 +2020,8 @@ function renderWalletTab() {
     zeroizeWalletSuite("Network changed — RAM PQ keys zeroized.", { markAutoLocked: false });
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
+    walletState.lookupTxHash = "";
+    walletState.trackedMuxIds = ["1042", "2001"];
     walletState.snapshot = null;
     walletState.snapshotError = null;
     walletState.coldHashDraft = "";
@@ -2012,6 +2042,8 @@ function renderWalletTab() {
     zeroizeWalletSuite("Vault slot changed — RAM PQ keys zeroized.", { markAutoLocked: false });
     walletState.pendingDeposits = [];
     walletState.depositsScanned = false;
+    walletState.lookupTxHash = "";
+    walletState.trackedMuxIds = ["1042", "2001"];
     walletState.snapshot = null;
     walletState.snapshotError = null;
     walletState.coldHashDraft = "";
@@ -2146,9 +2178,10 @@ function renderWalletTab() {
   document.getElementById("wallet-receive-mux")?.addEventListener("change", (evt) => {
     try {
       walletState.receiveMuxId = parseU64MuxId(evt.target.value, "Sub-account mux_id").toString();
+      trackWalletMuxId(walletState.receiveMuxId);
       walletState.error = null;
     } catch (err) {
-      walletState.error = err instanceof Error ? err.message : String(err);
+      walletState.error = formatWalletError(err);
     }
     renderWalletTab();
   });
@@ -2178,6 +2211,7 @@ function renderWalletTab() {
         seqMap: _walletSeqMap,
         onStage: setStageIndicator,
       });
+      trackWalletMuxId(muxId);
       addReceipt({
         title: `Deposited ${formatStroops(amountStroops)} ${walletState.depositAsset} to W... #${muxId}`,
         statusLabel: "✓ DEPOSITED",
@@ -2185,23 +2219,60 @@ function renderWalletTab() {
         network: walletState.network,
         txHash: res.txHash,
         ledger: res.ledger,
-        summary: `SAC transfer to ${shortStr(res.wAddress, 10, 8)} • Click Scan Deposits to reconcile.`,
+        summary: `SAC transfer to ${shortStr(res.wAddress, 10, 8)} • Click Scan Recent (~2h) to reconcile.`,
       });
       await refreshWalletVaultSnapshot();
     });
   });
 
-  document.getElementById("btn-wallet-scan-deposits")?.addEventListener("click", () => {
-    runWalletBusy("wallet-scan", async () => {
+  const runWalletDepositScan = (actionName, opts = {}) => {
+    runWalletBusy(actionName, async () => {
       const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
-      walletState.pendingDeposits = await walletScanUnattributedDeposits(rpcServer, {
+      const scanned = await walletScanUnattributedDeposits(rpcServer, {
         vaultId: walletState.predictedVaultId,
         network: walletState.network,
+        ...opts,
+      });
+      walletState.pendingDeposits = scanned;
+      walletState.depositsScanned = true;
+      if (scanned?.truncated) {
+        walletState.notice =
+          "Deposit scan hit the RPC page cap before latest ledger — paste a tx hash or use Scan Deeper / CLI with --start-ledger if a deposit is missing.";
+      } else if (scanned.length === 0) {
+        walletState.notice = `Scanned ${formatInt(scanned?.scannedLedgers ?? opts.lookbackLedgers ?? 1_500)} recent ledgers — no unattributed deposits found.`;
+      }
+    });
+  };
+  document.getElementById("btn-wallet-scan-deposits")?.addEventListener("click", () => {
+    runWalletDepositScan("wallet-scan", { lookbackLedgers: 1_500, chunkSize: 1_500 });
+  });
+  document.getElementById("btn-wallet-scan-deeper")?.addEventListener("click", () => {
+    runWalletDepositScan("wallet-scan-deeper", { lookbackLedgers: 9_000, chunkSize: 1_500 });
+  });
+  document.getElementById("wallet-lookup-tx-hash")?.addEventListener("input", (evt) => {
+    walletState.lookupTxHash = evt.target.value;
+  });
+  document.getElementById("wallet-lookup-tx-form")?.addEventListener("submit", (evt) => {
+    evt.preventDefault();
+    const txHash = walletState.lookupTxHash.trim();
+    runWalletBusy("wallet-lookup-tx", async () => {
+      const rpcServer = getWalletRpcServer(walletState.network, walletState.walletRpcUrl);
+      const res = await walletLookupPendingDepositByTxHash(rpcServer, {
+        vaultId: walletState.predictedVaultId,
+        network: walletState.network,
+        txHash,
       });
       walletState.depositsScanned = true;
-      if (walletState.pendingDeposits?.truncated) {
-        walletState.notice =
-          "Deposit scan hit the RPC page cap before latest ledger — refresh or use CLI with --start-ledger if a recent deposit is missing.";
+      if (res.pending.length > 0) {
+        const existingRefs = new Set(walletState.pendingDeposits.map((d) => d.refHashHex));
+        const additions = res.pending.filter((d) => !existingRefs.has(d.refHashHex));
+        walletState.pendingDeposits = [...additions, ...walletState.pendingDeposits];
+        walletState.lookupTxHash = "";
+        walletState.notice = `Found ${res.pending.length} unattributed deposit(s) in ledger #${formatInt(res.ledger)}.`;
+      } else if (res.alreadyAttributedCount > 0) {
+        walletState.notice = `Deposit in ledger #${formatInt(res.ledger)} is already attributed to this vault.`;
+      } else {
+        walletState.notice = `No matching CAP-0067 deposit events for this vault in ledger #${formatInt(res.ledger)}.`;
       }
     });
   });
@@ -2226,6 +2297,11 @@ function renderWalletTab() {
           onStage: setStageIndicator,
         });
         walletState.pendingDeposits.splice(idx, 1);
+        trackWalletMuxId(dep.muxId);
+        walletState.wdMux = dep.muxId.toString();
+        walletState.wdAsset = dep.symbol === "USDC" ? "USDC" : "XLM";
+        walletState.wdAmount = formatStroopsPlain(dep.amount);
+        walletState.notice = `Reconciled ${formatStroops(dep.amount)} ${dep.symbol} into #${dep.muxId}. Withdraw form pre-filled — open Send & Move to pay out.`;
         addReceipt({
           title: `Reconciled ${formatStroops(dep.amount)} ${dep.symbol} → #${dep.muxId}`,
           statusLabel: "✓ RECONCILED",
@@ -2237,6 +2313,30 @@ function renderWalletTab() {
         });
         await refreshWalletVaultSnapshot();
       });
+    });
+  });
+
+  el.querySelectorAll("[data-prefill-wd-mux]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const muxStr = String(btn.getAttribute("data-prefill-wd-mux") || "").trim();
+      if (!muxStr) return;
+      walletState.wdMux = muxStr;
+      const bucket = (walletState.snapshot?.buckets || []).find((b) => b.muxId.toString() === muxStr);
+      if (bucket) {
+        const assets = walletState.snapshot?.assets || [];
+        const xlmBal = assets[0] ? BigInt(bucket.balances[assets[0].sacId] ?? 0n) : 0n;
+        const usdcBal = assets[1] ? BigInt(bucket.balances[assets[1].sacId] ?? 0n) : 0n;
+        if (usdcBal > 0n && xlmBal === 0n) {
+          walletState.wdAsset = "USDC";
+          walletState.wdAmount = formatStroopsPlain(usdcBal);
+        } else if (xlmBal > 0n) {
+          walletState.wdAsset = "XLM";
+          walletState.wdAmount = formatStroopsPlain(xlmBal);
+        }
+      }
+      walletState.activeSubTab = "move";
+      walletState.moveSubMode = "withdraw";
+      renderWalletTab();
     });
   });
 
@@ -2275,6 +2375,8 @@ function renderWalletTab() {
         seqMap: _walletSeqMap,
         onStage: setStageIndicator,
       });
+      trackWalletMuxId(fromMux);
+      trackWalletMuxId(toMux);
       addReceipt({
         title: `Internal transfer_sub (${formatStroops(amountStroops)} ${walletState.xferAsset}: #${fromMux} → #${toMux})`,
         statusLabel: "✓ TRANSFERRED",
@@ -2326,6 +2428,7 @@ function renderWalletTab() {
         seqMap: _walletSeqMap,
         onStage: setStageIndicator,
       });
+      trackWalletMuxId(muxId);
       addReceipt({
         title: `Withdrew ${formatStroops(amountStroops)} ${walletState.wdAsset} from #${muxId}`,
         statusLabel: "✓ WITHDRAWN",
@@ -2555,7 +2658,7 @@ window.addEventListener("focus", async () => {
     }
   } catch (err) {
     if (!walletState.walletMismatchMsg) {
-      walletState.error = err instanceof Error ? err.message : String(err);
+      walletState.error = formatWalletError(err);
     }
     if (
       walletState.walletAddress !== prevAddr ||

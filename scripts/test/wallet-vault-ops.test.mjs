@@ -18,11 +18,17 @@ import {
   encodeMuxedContractAddress,
 } from "@mux204/sdk";
 import {
+  formatStroopsPlain,
+  formatWalletError,
+} from "../../apps/web/src/lib/format.js";
+import { enhanceLobstrManageDataError } from "../../apps/web/src/lib/wallet-adapters.js";
+import {
   getCanonicalSacs,
   isValidWithdrawDestination,
   parseU64MuxId,
   verifyDerivedSuiteOnChain,
   walletExecuteColdRecovery,
+  walletLookupPendingDepositByTxHash,
   walletRegisterOperatorAndCaps,
   walletScanUnattributedDeposits,
   walletTransferSub,
@@ -479,7 +485,7 @@ test("webauthn-prf: host validation, salt determinism, 1-tap/2-step flows, and f
 test("walletScanUnattributedDeposits follows multi-chunk Soroban RPC TOID cursors across empty pages", async () => {
   const sacs = getCanonicalSacs("testnet");
   const senderKp = Keypair.random();
-  const c0 = `${(6343347n << 32n).toString().padStart(19, "0")}-4294967295`;
+  const c0 = `${(6352000n << 32n).toString().padStart(19, "0")}-4294967295`;
   const c1 = `${(6353345n << 32n).toString().padStart(19, "0")}-4294967295`;
   const c2 = `${(6353348n << 32n).toString().padStart(19, "0")}-4294967295`;
   const depositEvt = {
@@ -515,7 +521,7 @@ test("walletScanUnattributedDeposits follows multi-chunk Soroban RPC TOID cursor
     async getEvents(req) {
       getEventsCalls.push(req);
       if (getEventsCalls.length === 1) {
-        assert.equal(req.startLedger, 6333348);
+        assert.equal(req.startLedger, 6351849);
         return { events: [], cursor: c0, latestLedger: 6353347 };
       }
       if (getEventsCalls.length === 2) {
@@ -664,7 +670,7 @@ test("webauthn-prf HIGH-01/MED-01/LOW-01/02: random user.id, excludeCredentials,
 test("walletScanUnattributedDeposits deduplicates overlapping refHash events and breaks cursor cycles", async () => {
   const sacs = getCanonicalSacs("testnet");
   const senderKp = Keypair.random();
-  const c0 = `${(6343347n << 32n).toString().padStart(19, "0")}-4294967295`;
+  const c0 = `${(6352000n << 32n).toString().padStart(19, "0")}-4294967295`;
   const evt = {
     type: "contract",
     ledger: 6353340,
@@ -718,4 +724,201 @@ test("walletScanUnattributedDeposits deduplicates overlapping refHash events and
   assert.equal(calls, 2);
   assert.equal(pending.length, 1);
   assert.equal(pending[0].amount, 50_000_000n);
+});
+
+test("walletScanUnattributedDeposits scans backwards in <=1500-ledger chunks with endLedger and deduplicates", async () => {
+  const sacs = getCanonicalSacs("testnet");
+  const senderKp = Keypair.random();
+  const makeEvt = (ledger, txByte, amount) => ({
+    type: "contract",
+    ledger,
+    id: `${(BigInt(ledger) << 32n).toString().padStart(19, "0")}-0000000000`,
+    txHash: txByte.repeat(32),
+    inSuccessfulContractCall: true,
+    contractId: sacs.XLM,
+    topic: [
+      xdr.ScVal.scvSymbol("transfer"),
+      Address.fromString(senderKp.publicKey()).toScVal(),
+      Address.fromString(TEST_VAULT_ID).toScVal(),
+      xdr.ScVal.scvString("xlm"),
+    ],
+    value: xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("amount"),
+        val: nativeToScVal(amount, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("to_muxed_id"),
+        val: xdr.ScVal.scvU64(xdr.Uint64.fromString("9001")),
+      }),
+    ]),
+  });
+
+  const evtDup = makeEvt(6351850, "11", 25_000_000n);
+  const evtOlder = makeEvt(6349000, "22", 75_000_000n);
+  const seenReqs = [];
+  const server = {
+    async getHealth() {
+      return { latestLedger: 6353348, oldestLedger: 6232383 };
+    },
+    async getEvents(req) {
+      seenReqs.push(req);
+      if (seenReqs.length === 1) return { events: [evtDup], latestLedger: 6353348 };
+      if (seenReqs.length === 2) return { events: [evtDup], latestLedger: 6353348 };
+      return { events: [evtOlder], latestLedger: 6353348 };
+    },
+    async simulateTransaction() {
+      return {
+        _parsed: true,
+        id: "1",
+        latestLedger: 6353348,
+        minResourceFee: "1000",
+        events: [],
+        transactionData: new SorobanDataBuilder().setResourceFee(1000).setResources(100_000, 0, 0),
+        result: { retval: xdr.ScVal.scvBool(false), auth: [] },
+      };
+    },
+  };
+
+  const pending = await walletScanUnattributedDeposits(server, {
+    vaultId: TEST_VAULT_ID,
+    network: "testnet",
+    lookbackLedgers: 4_500,
+    chunkSize: 1_500,
+  });
+  assert.equal(seenReqs.length, 3);
+  assert.equal(seenReqs[0].startLedger, 6351849);
+  assert.equal("endLedger" in seenReqs[0], false);
+  assert.equal(seenReqs[1].startLedger, 6350349);
+  assert.equal(seenReqs[1].endLedger, 6351849);
+  assert.equal(seenReqs[2].startLedger, 6348849);
+  assert.equal(seenReqs[2].endLedger, 6350349);
+  assert.equal(pending.length, 2);
+  assert.equal(pending.scannedLedgers, 4_500);
+  assert.equal(pending.truncated, false);
+});
+
+test("walletLookupPendingDepositByTxHash queries 1 ledger, filters txHash, and reports alreadyAttributed", async () => {
+  const sacs = getCanonicalSacs("mainnet");
+  const senderKp = Keypair.random();
+  const targetHash = "aa".repeat(32);
+  const otherHash = "bb".repeat(32);
+  const makeEvt = (txHash, amount) => ({
+    type: "contract",
+    ledger: 66_050_100,
+    id: `${(66050100n << 32n).toString().padStart(19, "0")}-0000000000`,
+    txHash,
+    inSuccessfulContractCall: true,
+    contractId: sacs.USDC,
+    topic: [
+      xdr.ScVal.scvSymbol("transfer"),
+      Address.fromString(senderKp.publicKey()).toScVal(),
+      Address.fromString(TEST_VAULT_ID).toScVal(),
+      xdr.ScVal.scvString("usdc"),
+    ],
+    value: xdr.ScVal.scvMap([
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("amount"),
+        val: nativeToScVal(amount, { type: "i128" }),
+      }),
+      new xdr.ScMapEntry({
+        key: xdr.ScVal.scvSymbol("to_muxed_id"),
+        val: xdr.ScVal.scvU64(xdr.Uint64.fromString("7700123456")),
+      }),
+    ]),
+  });
+
+  let capturedReq = null;
+  let attributedFlag = false;
+  const server = {
+    async getTransaction(h) {
+      if (h === "cc".repeat(32)) return { status: rpc.Api.GetTransactionStatus.NOT_FOUND };
+      return { status: rpc.Api.GetTransactionStatus.SUCCESS, ledger: 66_050_100 };
+    },
+    async getEvents(req) {
+      capturedReq = req;
+      return {
+        events: [makeEvt(otherHash, 99_000_000n), makeEvt(targetHash, 10_000_000n)],
+        latestLedger: 66_050_200,
+      };
+    },
+    async simulateTransaction() {
+      return {
+        _parsed: true,
+        id: "1",
+        latestLedger: 66_050_200,
+        minResourceFee: "1000",
+        events: [],
+        transactionData: new SorobanDataBuilder().setResourceFee(1000).setResources(100_000, 0, 0),
+        result: { retval: xdr.ScVal.scvBool(attributedFlag), auth: [] },
+      };
+    },
+  };
+
+  await assert.rejects(
+    () => walletLookupPendingDepositByTxHash(server, { vaultId: TEST_VAULT_ID, network: "mainnet", txHash: "not-a-hash" }),
+    /64-character hex/,
+  );
+  await assert.rejects(
+    () => walletLookupPendingDepositByTxHash(server, { vaultId: TEST_VAULT_ID, network: "mainnet", txHash: "cc".repeat(32) }),
+    /not found/i,
+  );
+
+  const unattr = await walletLookupPendingDepositByTxHash(server, {
+    vaultId: TEST_VAULT_ID,
+    network: "mainnet",
+    txHash: targetHash,
+  });
+  assert.equal(capturedReq.startLedger, 66_050_100);
+  assert.equal(capturedReq.endLedger, 66_050_101);
+  assert.equal(unattr.ledger, 66_050_100);
+  assert.equal(unattr.pending.length, 1);
+  assert.equal(unattr.pending[0].symbol, "USDC");
+  assert.equal(unattr.pending[0].amount, 10_000_000n);
+  assert.equal(unattr.pending[0].muxId, 7700123456n);
+  assert.equal(unattr.alreadyAttributedCount, 0);
+
+  attributedFlag = true;
+  const attr = await walletLookupPendingDepositByTxHash(server, {
+    vaultId: TEST_VAULT_ID,
+    network: "mainnet",
+    txHash: targetHash,
+  });
+  assert.equal(attr.pending.length, 0);
+  assert.equal(attr.alreadyAttributedCount, 1);
+});
+
+test("formatWalletError and formatStroopsPlain never emit [object Object] or commas", () => {
+  assert.equal(formatStroopsPlain(12345_0000000n), "12345.0000000");
+  assert.equal(formatStroopsPlain(1_0000000n), "1.0000000");
+  assert.equal(formatWalletError({ code: -4 }), "User declined access");
+  assert.equal(
+    formatWalletError({ response: { status: 502, statusText: "Bad Gateway", data: { error: "Upstream down" } } }),
+    "HTTP 502 Bad Gateway: Upstream down",
+  );
+  assert.equal(formatWalletError(new Error("[object Object]")).includes("[object Object]"), false);
+  assert.equal(formatWalletError({}).includes("[object Object]"), false);
+  assert.equal(formatWalletError("[object Object]").includes("[object Object]"), false);
+  assert.equal(
+    formatWalletError({ message: "declined", contractErrorCode: 13 }),
+    "Error(Contract, #13): declined",
+  );
+});
+
+test("enhanceLobstrManageDataError adds active-network hint for verification mismatch", () => {
+  const mainnetErr = enhanceLobstrManageDataError(
+    new Error("Signed manageData challenge failed local Ed25519 verification against walletAddress"),
+    Networks.PUBLIC,
+  );
+  assert.match(mainnetErr.message, /LOBSTR Signer/);
+  assert.match(mainnetErr.message, /Stellar Mainnet \(Public\)/);
+
+  const testnetErr = enhanceLobstrManageDataError(
+    new Error("challenge hash mismatch"),
+    Networks.TESTNET,
+  );
+  assert.match(testnetErr.message, /Stellar Testnet/);
+
+  const unrelated = new Error("User declined access");
+  assert.equal(enhanceLobstrManageDataError(unrelated, Networks.PUBLIC), unrelated);
 });

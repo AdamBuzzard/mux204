@@ -368,26 +368,42 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
               (d, idx) => `
                 <div class="pending-row">
                   <span class="num"><strong>#${escapeHtml(d.muxId.toString())}</strong> · ${escapeHtml(formatStroops(d.amount))} ${escapeHtml(d.symbol)} · <code>${escapeHtml(shortStr(d.txHash, 8, 6))}</code></span>
-                  <button type="button" class="btn btn-secondary btn-compact" data-reconcile-idx="${idx}" ${txBlocked || readOnly ? "disabled" : ""}>
-                    Reconcile
-                  </button>
+                  <div class="btn-cluster">
+                    <button type="button" class="btn btn-secondary btn-compact" data-copy-value="${escapeHtml(d.muxId.toString())}">
+                      Copy mux_id
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-compact" data-reconcile-idx="${idx}" ${txBlocked || readOnly ? "disabled" : ""}>
+                      Reconcile
+                    </button>
+                  </div>
                 </div>
               `,
             )
             .join("")}
         </div>
       `
-      : `<p class="diff-caption">${w.depositsScanned ? "No unattributed CAP-0067 deposits found in recent ledgers." : "After sending XLM or USDC to a W... address, click Scan Deposits."}</p>`;
+      : `<p class="diff-caption">${w.depositsScanned ? "No unattributed CAP-0067 deposits found in the scanned window. Try Scan Deeper (~12h) or paste a tx hash above." : "After sending XLM or USDC to a W... address, click Scan Recent (~2h) or paste the tx hash."}</p>`;
 
   const bucketRows = (w.snapshot?.buckets || [])
     .map((b) => {
       const xlm = w.snapshot?.assets?.[0] ? b.balances[w.snapshot.assets[0].sacId] : null;
       const usdc = w.snapshot?.assets?.[1] ? b.balances[w.snapshot.assets[1].sacId] : null;
+      const muxStr = b.muxId.toString();
       return `
         <tr>
-          <th scope="row" class="num">#${escapeHtml(b.muxId.toString())}</th>
+          <th scope="row" class="num">
+            <div class="bucket-id-cell">
+              <span>#${escapeHtml(muxStr)}</span>
+              <button type="button" class="btn-detent" data-copy-value="${escapeHtml(muxStr)}">Copy</button>
+            </div>
+          </th>
           <td class="num">${xlm != null ? escapeHtml(formatStroops(xlm)) : "—"} XLM</td>
           <td class="num">${usdc != null ? escapeHtml(formatStroops(usdc)) : "—"} USDC</td>
+          ${
+            readOnly
+              ? ""
+              : `<td><button type="button" class="btn btn-secondary btn-compact" data-prefill-wd-mux="${escapeHtml(muxStr)}">Withdraw</button></td>`
+          }
         </tr>
       `;
     })
@@ -440,10 +456,30 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
             <span class="placard-label">Reconciliation (CAP-0067)</span>
             <h3>Attribute Pending Deposits</h3>
           </div>
-          <button id="btn-wallet-scan-deposits" type="button" class="btn btn-secondary btn-compact" ${w.busy ? "disabled" : ""}>
-            ${w.busy === "wallet-scan" ? "Scanning…" : "Scan Deposits"}
-          </button>
+          <div class="btn-cluster">
+            <button id="btn-wallet-scan-deposits" type="button" class="btn btn-secondary btn-compact" ${w.busy ? "disabled" : ""}>
+              ${w.busy === "wallet-scan" ? "Scanning…" : "Scan Recent (~2h)"}
+            </button>
+            <button id="btn-wallet-scan-deeper" type="button" class="btn btn-secondary btn-compact" ${w.busy ? "disabled" : ""}>
+              ${w.busy === "wallet-scan-deeper" ? "Scanning…" : "Scan Deeper (~12h)"}
+            </button>
+          </div>
         </div>
+        <form id="wallet-lookup-tx-form" class="lookup-tx-form">
+          <input
+            id="wallet-lookup-tx-hash"
+            class="text-input"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="Deposit transaction hash"
+            placeholder="Or paste 64-hex deposit tx hash…"
+            value="${escapeHtml(w.lookupTxHash || "")}"
+          />
+          <button type="submit" class="btn btn-secondary btn-compact" ${w.busy ? "disabled" : ""}>
+            ${w.busy === "wallet-lookup-tx" ? "Looking up…" : "Lookup Tx"}
+          </button>
+        </form>
         ${pendingHtml}
         <div tabindex="0" role="region" aria-label="Sub-account balances" class="table-wrapper">
           <table class="monitor-table compact-buckets">
@@ -452,9 +488,10 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
                 <th scope="col">Bucket</th>
                 <th scope="col">XLM</th>
                 <th scope="col">USDC</th>
+                ${readOnly ? "" : `<th scope="col">Action</th>`}
               </tr>
             </thead>
-            <tbody>${bucketRows || `<tr><td colspan="3" class="diff-caption">No buckets loaded.</td></tr>`}</tbody>
+            <tbody>${bucketRows || `<tr><td colspan="${readOnly ? 3 : 4}" class="diff-caption">No buckets loaded.</td></tr>`}</tbody>
           </table>
         </div>
       </div>

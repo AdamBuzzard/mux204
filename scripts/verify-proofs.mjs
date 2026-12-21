@@ -34,6 +34,8 @@ const HORIZON_URL = (process.env.HORIZON_URL ?? "https://horizon-testnet.stellar
   /\/+$/,
   "",
 );
+const FORCE_HORIZON =
+  process.argv.includes("--horizon") || process.env.VERIFY_FORCE_HORIZON === "1";
 
 const VAULT_ID = "CBCEB6UUPGNKZ45XH7MGD5THC45ZFVR4IZE5OYBYK73PZXZ5WRCQEXTS";
 const XLM_SAC_ID = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -314,10 +316,12 @@ async function verifyOneProofTx(server, proof) {
   let ledger = null;
 
   let rpcRes = null;
-  try {
-    rpcRes = await server.getTransaction(proof.hash);
-  } catch {
-    // Fall back cleanly to Horizon historical archive when RPC fails or ages past retention.
+  if (!FORCE_HORIZON) {
+    try {
+      rpcRes = await server.getTransaction(proof.hash);
+    } catch {
+      // Fall back cleanly to Horizon historical archive when RPC fails or ages past retention.
+    }
   }
 
   if (rpcRes?.status === rpc.Api.GetTransactionStatus.SUCCESS) {

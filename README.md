@@ -23,12 +23,12 @@ npm install
 npm run dev:web
 ```
 
-Verify proofs and tests (`74` automated checks total: `30` Rust + `25` SDK + `19` ops/security/DAG/WebAuthn):
+Verify proofs and tests (`78` automated checks total: `30` Rust + `25` SDK + `23` ops/security/DAG/WebAuthn/Wallet):
 
 ```bash
 npm run verify:proofs       # Verifies on-chain WASM hash, Testnet solvency, CAP-0088 clock, & 13 txs (deploy + 12 proofs)
 npm run test:sdk            # Runs 25 offline @mux204/sdk + FIPS 204 cross-test unit tests
-npm run test:ops            # Runs 19 keystore, relayer, DAG, report, and WebAuthn PRF tests
+npm run test:ops            # Runs 23 keystore, relayer, DAG, report, wallet-ops, and WebAuthn PRF tests
 npm run typecheck:sdk       # Checks strict NodeNext TypeScript definitions against @mux204/sdk
 cargo test --workspace      # Optional: runs 30 Rust contract unit + proptest invariant tests (Rust 1.93.0)
 ```

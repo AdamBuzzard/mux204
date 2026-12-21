@@ -77,6 +77,8 @@ const predictedVaultId = await predictVaultContractId({
 | **B1. Wallet + PQ Passphrase (Portable Fallback)** | `deriveVaultKeySuiteFromEntropy` or `deriveVaultKeySuiteFromManageDataTx` | Non-PRF environments or cross-domain recovery (`>= 12`-char passphrase, `600,000` PBKDF2-SHA-512 rounds) |
 | **B2. Non-Stellar / Custom Signer Adapter** | `deriveVaultKeySuiteFromRawEntropy` | Implementing `Mux204WalletAdapter` for EVM, Solana, or custom hardware signers |
 
+> **LOBSTR Signer network note:** LOBSTR Signer Extension ignores app `networkPassphrase` hints and signs on whichever network is active inside the extension. If local `manageData` verification fails, prompt the user to switch LOBSTR Signer to the matching network (Stellar Mainnet / Testnet) and retry.
+
 **Standalone Passkey `PRF` example (Pattern A1):**
 
 ```js
@@ -199,6 +201,8 @@ for (const d of deposits) {
   // Submit via configured reconciler or sovereign signer.
 }
 ```
+
+> **Production RPC scaling tip:** On busy Mainnet RPCs, bound each `getEvents` window to `<= 1,500` ledgers (scanning backwards in chunks with exclusive `endLedger`) to avoid upstream HTTP `502` timeouts, and offer an O(1) 1-ledger lookup (`getTransaction(txHash)` → `getEvents({ startLedger: ledger, endLedger: ledger + 1 })`) as an instant fallback.
 
 ### Checking 1:1 On-Chain Solvency
 

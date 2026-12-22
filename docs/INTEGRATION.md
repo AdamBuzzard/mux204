@@ -316,3 +316,14 @@ Common custom `__check_auth` error codes recovered from `DiagnosticEvent` XDR:
 3. **Adaptive TTL Maintenance:** Run permissionless `extend_ttl`, `extend_operator_ttl`, and `extend_sub_ttl` calls periodically so instance and persistent entries stay live under `CAP-0088` variable ledger speeds.
 4. **Local CLI Management:** Use `npm run vault:ops -- --help` for encrypted `scrypt` + `AES-256-GCM` keystore operations (`status`, `w-address`, `reconcile`, `transfer-sub`, `withdraw`, `set-operator`, `extend-ttl`, `keygen-cold`, `seal`, and gated `lockdown`).
 5. **Audit Before High TVL:** `mux204` is an unaudited prototype; complete an independent smart-contract and cryptography review before holding significant Mainnet value.
+
+---
+
+## 7. Dual-Rail Checkout & Naming Integration Pattern
+
+Applications and naming registries that already route **classic `G...` rails** (cross-chain bridges/solvers, legacy `SEP-0007` payment URIs, or un-muxed settlement APIs) should **not** overwrite a merchant's single classic address field with a `mux204` vault `C...` ID.
+
+1. **Separate Optional Vault Pointer:** Store the `mux204` vault contract ID (`C...`, validated strictly via `StrKey.isValidContract` — never a pre-muxed `W...` or classic `G...`/`M...`) in a dedicated optional record alongside the existing classic `G...` address (e.g., `pay_vault_address` next to `pay_address`).
+2. **Legacy Single-Rail Compatibility:** If an integration only has the vault pointer in the primary address field (`C...`/`W...`), treat the classic `G...` rail as absent rather than falling back silently to an account owner key.
+3. **Single Unified Checkout Sheet:** Route direct Stellar `CAP-0084` `W...` SAC transfers to the vault `C...` address (deriving a deterministic per-order `mux_id` and omitting classic `MEMO_TEXT`), while routing cross-chain bridges and `SEP-0007` QR flows to the un-muxed classic `G...` address inside the same checkout session.
+4. **Rail-Locked Settlement Verification:** Never sum inbound transfers across `C...` and `G...` in one transaction. Verify `C...` vault settlements strictly by matching `CAP-0067` `to_muxed_id === expectedMuxedId` (rejecting un-muxed `C...` transfers that only carry an outer `MEMO_TEXT`), and verify classic `G...` settlements by exact `MEMO_TEXT` or `M...` `muxedId`.

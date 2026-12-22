@@ -24,7 +24,7 @@ function renderWalletBannerHtml(w) {
         <strong>Mainnet mode (unaudited prototype):</strong>
         Use only small amounts you can afford to lose. ML-DSA keys are derived in browser memory
         from your wallet signature and Passkey PRF (or optional passphrase) and are never saved to
-        disk or <code>localStorage</code>.
+        disk or <code>localStorage</code>. Provided as-is with zero operator key recovery.
       </div>
     `);
   }

@@ -49,6 +49,11 @@ jobs:
           test "$SIZE" -lt 131072
           sha256sum "$WASM_PATH" > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          EXPECTED="0e1d36894303d89a38e2acc9c82986593405b23ea84948a08c3932c5fa1242e5"
+          ACTUAL=$(awk '{print $1}' SHA256SUMS.txt)
+          echo "Expected WASM SHA-256: $EXPECTED"
+          echo "Actual WASM SHA-256:   $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
 
       - name: Attest WASM build provenance (SLSA)
         if: ${{ github.event.repository.private == false }}

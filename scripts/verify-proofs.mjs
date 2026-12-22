@@ -156,7 +156,7 @@ async function verifyWasmArtifacts(server) {
   const localBuildPath = path.resolve("target/wasm32v1-none/release/mux204.wasm");
   if (!fs.existsSync(localBuildPath)) {
     console.log(
-      `      Tip: run 'stellar contract build --package mux204' to verify local wasm32v1-none size bounds; checkout the release tag for byte-exact SEP-0055 reproduction.`,
+      `      Tip: run 'stellar contract build --package mux204 --meta source_repo=github:AdamBuzzard/mux204' (Stellar CLI 30.0.1 + Rust 1.93.0) to verify byte-exact SEP-0055 reproduction.`,
     );
   } else {
     const localBytes = fs.readFileSync(localBuildPath);
@@ -172,7 +172,7 @@ async function verifyWasmArtifacts(server) {
         `      Local WASM Build OK (under ${MAX_CONTRACT_BYTES} B cap): ${relLocalPath} (${localBytes.length} B, sha256=${localShaHex})`,
       );
       console.log(
-        `      Note: soroban-sdk 30.0.0 embeds git HEAD metadata (crate_git_revision) in custom WASM sections; checkout the release tag (e.g., git checkout v0.1.0) for byte-exact SEP-0055 reproduction.`,
+        `      Note: pass '--meta source_repo=github:AdamBuzzard/mux204' with Stellar CLI 30.0.1 and Rust 1.93.0 (matching .github/workflows/release.yml) for byte-exact SEP-0055 reproduction of ${EXPECTED_WASM_SHA256}.`,
       );
     }
   }

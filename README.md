@@ -12,7 +12,7 @@ On Protocol 30, isolated `ml_dsa_65_verify` uses `~2.54M` host CPU (versus `3.00
 
 - **Prerequisites:** `Node.js >= 22.12.0` (only Node is required below; `Rust 1.93.0` + `Stellar CLI 30.0.1` are only needed if rebuilding `mux204.wasm`).
 - **Environment variables (optional, no secrets required):** `VITE_STELLAR_RPC_URLS` and `VITE_STELLAR_MAINNET_RPC_URLS` (comma-separated browser RPC overrides), plus `STELLAR_RPC_URLS` and `HORIZON_URL` (for `npm run verify:proofs`). **No `.env` file or secret keys are required to run the demo or verification scripts.**
-- **Live URL:** `https://adambuzzard.github.io/mux204/` (served via GitHub Pages once public).
+- **Live URL:** [https://adambuzzard.github.io/mux204/](https://adambuzzard.github.io/mux204/)
 
 ```bash
 # 1. Setup

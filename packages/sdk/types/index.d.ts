@@ -1,5 +1,6 @@
 import type {
   Account,
+  FeeBumpTransaction,
   Keypair,
   Transaction,
   rpc,
@@ -116,8 +117,24 @@ export interface PrepareAndSignOptions {
   onStage?: (stage: string, detail?: Record<string, unknown>) => void;
 }
 
+export interface AssembledSorobanTx {
+  tx: Transaction | FeeBumpTransaction;
+  innerTx: Transaction;
+  isFeeBump: boolean;
+}
+
+export function assembleSorobanTxSafe(
+  rawTx: Transaction,
+  sim: rpc.Api.SimulateTransactionSuccessResponse,
+  options?: {
+    networkPassphrase?: string;
+    feePayerKeypair?: Keypair;
+    signers?: Keypair[];
+  },
+): AssembledSorobanTx;
+
 export interface PreparedPqTransaction {
-  tx: Transaction;
+  tx: Transaction | FeeBumpTransaction;
   txHash: string;
   xdrBase64: string;
   cpuInstructions: number;

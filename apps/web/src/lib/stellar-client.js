@@ -10,6 +10,7 @@ import {
   Networks,
   Operation,
   StrKey,
+  Transaction,
   TransactionBuilder,
   nativeToScVal,
   rpc,
@@ -23,6 +24,7 @@ import {
   ML_DSA_SIZES,
   OPERATOR_SCHEME,
   PQ_SCHEME,
+  assembleSorobanTxSafe,
   buildCap67DepositFilters,
   bytesToHex,
   classifyCap67DepositEvent,
@@ -95,8 +97,9 @@ async function loadSyncedAccount(server, publicKey, seqMap) {
 function markConfirmedSequence(tx, seqMap) {
   if (!seqMap) return;
   try {
-    const src = tx.source;
-    const txSeq = BigInt(tx.sequence);
+    const inner = tx?.innerTransaction ?? tx;
+    const src = inner.source;
+    const txSeq = BigInt(inner.sequence);
     const prev = seqMap.get(src) ?? 0n;
     if (txSeq > prev) {
       seqMap.set(src, txSeq);
@@ -509,16 +512,73 @@ async function sendAndConfirm(server, tx, signers = [], seqMap = null) {
   throw new Error(`Timed out confirming transaction ${txHash}`);
 }
 
+async function ensureTestnetFeeHeadroom(server, feePayerKp, requiredStroops) {
+  const req = BigInt(requiredStroops ?? 0);
+  if (req <= 500_000_000n) return;
+  const target = req + 2_000_000_000n;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let balance = 0n;
+    try {
+      balance = BigInt(
+        await queryReadOnly(server, PINNED_XLM_SAC_ID, "balance", [
+          scAddr(feePayerKp.publicKey()),
+        ]),
+      );
+    } catch {
+      return;
+    }
+    if (balance >= target) return;
+    const topUpKp = Keypair.random();
+    await fundAccountWithRetry(topUpKp.publicKey());
+    await submitStandardOp(
+      server,
+      topUpKp,
+      Operation.accountMerge({ destination: feePayerKp.publicKey() }),
+      [topUpKp],
+      { prepare: false, seqMap: null },
+    );
+  }
+}
+
 async function restoreFootprintWithAccount(server, sourceKp, restorePreamble, seqMap) {
   const account = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
+  const sorobanData = restorePreamble.transactionData.build();
+  const minResFee = BigInt(restorePreamble.minResourceFee ?? sorobanData?.resourceFee?.toString() ?? 0);
+  const classicFee = BigInt(Number(BASE_FEE) * 150);
+
+  if (minResFee + classicFee > 0xffff_ffffn) {
+    const innerBase = new TransactionBuilder(account, {
+      fee: "0",
+      networkPassphrase: NETWORK,
+    })
+      .addOperation(Operation.restoreFootprint({}))
+      .setTimeout(60)
+      .build();
+    const innerEnv = innerBase.toEnvelope();
+    innerEnv.value.tx.ext = xdr.TransactionExt.sorobanData(sorobanData);
+    const innerTx = new Transaction(innerEnv, NETWORK);
+    innerTx.sign(sourceKp);
+    const fb = TransactionBuilder.buildFeeBumpTransaction(
+      sourceKp.publicKey(),
+      classicFee.toString(),
+      innerTx,
+      NETWORK,
+    );
+    fb.sign(sourceKp);
+    await ensureTestnetFeeHeadroom(server, sourceKp, BigInt(fb.fee));
+    await sendAndConfirm(server, fb, [], seqMap);
+    return;
+  }
+
   const built = new TransactionBuilder(account, {
-    fee: String(Number(BASE_FEE) * 150),
+    fee: classicFee.toString(),
     networkPassphrase: NETWORK,
   })
     .addOperation(Operation.restoreFootprint({}))
-    .setSorobanData(restorePreamble.transactionData.build())
+    .setSorobanData(sorobanData)
     .setTimeout(60)
     .build();
+  await ensureTestnetFeeHeadroom(server, sourceKp, BigInt(built.fee));
   await sendAndConfirm(server, built, [sourceKp], seqMap);
 }
 
@@ -540,33 +600,40 @@ async function submitStandardOp(
       .build();
 
     let tx = built;
+    let pendingSigners = signers;
     if (prepare) {
-      const sim = await server.simulateTransaction(built);
-      if (rpc.Api.isSimulationError(sim)) {
-        throw new Error(`Simulation failed: ${sim.error}`);
+      let targetBuilt = built;
+      let activeSim = await server.simulateTransaction(built);
+      if (rpc.Api.isSimulationError(activeSim)) {
+        throw new Error(`Simulation failed: ${activeSim.error}`);
       }
-      if (rpc.Api.isSimulationRestore(sim)) {
-        await restoreFootprintWithAccount(server, sourceKp, sim.restorePreamble, seqMap);
+      if (rpc.Api.isSimulationRestore(activeSim)) {
+        await restoreFootprintWithAccount(server, sourceKp, activeSim.restorePreamble, seqMap);
         const refreshedAccount = await loadSyncedAccount(server, sourceKp.publicKey(), seqMap);
-        const rebuilt = new TransactionBuilder(refreshedAccount, {
+        targetBuilt = new TransactionBuilder(refreshedAccount, {
           fee: String(Number(BASE_FEE) * 150),
           networkPassphrase: NETWORK,
         })
           .addOperation(op)
           .setTimeout(60)
           .build();
-        const simAfter = await server.simulateTransaction(rebuilt);
-        if (rpc.Api.isSimulationError(simAfter)) {
-          throw new Error(`Simulation failed after restore: ${simAfter.error}`);
+        activeSim = await server.simulateTransaction(targetBuilt);
+        if (rpc.Api.isSimulationError(activeSim)) {
+          throw new Error(`Simulation failed after restore: ${activeSim.error}`);
         }
-        tx = rpc.assembleTransaction(rebuilt, simAfter).build();
-      } else {
-        tx = rpc.assembleTransaction(built, sim).build();
       }
+      const assembled = assembleSorobanTxSafe(targetBuilt, activeSim, {
+        networkPassphrase: NETWORK,
+        feePayerKeypair: sourceKp,
+        signers,
+      });
+      tx = assembled.tx;
+      pendingSigners = [];
+      await ensureTestnetFeeHeadroom(server, sourceKp, BigInt(tx.fee));
     }
 
     try {
-      return await sendAndConfirm(server, tx, signers, seqMap);
+      return await sendAndConfirm(server, tx, pendingSigners, seqMap);
     } catch (err) {
       if (seqAttempt === 1 && isBadSeqError(err)) {
         if (seqMap) {
@@ -732,6 +799,11 @@ async function invokeVaultTx(session, { contractId = session.vaultContractId, me
       throw err;
     }
 
+    await ensureTestnetFeeHeadroom(
+      session.server,
+      session.keys.deployerKp,
+      BigInt(prepared.totalFeeStroops),
+    );
     onStage?.("broadcast_start", { txHash: prepared.txHash });
     try {
       const confirmed = await sendAndConfirm(session.server, prepared.tx, [], seqMap);
@@ -1216,6 +1288,7 @@ export async function runSovereignMlDsa65Payout(
   );
 
   let submitted;
+  await ensureTestnetFeeHeadroom(session.server, session.keys.deployerKp, 2_500_000_000n);
   for (let retry = 1; retry <= 2; retry++) {
     const sourceAccount = await loadSyncedAccount(
       session.server,

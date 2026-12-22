@@ -1,6 +1,7 @@
 import {
   Address,
   Operation,
+  Transaction,
   TransactionBuilder,
   authorizeEntry,
   rpc,
@@ -8,6 +9,8 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { bytesToHex } from "./utils.js";
+
+const MAX_UINT32_FEE = 0xffff_ffffn;
 
 /**
  * Deterministic `Mux204` contract error code table (`crates/mux204/src/types.rs`).
@@ -227,6 +230,98 @@ export function extractContractErrorCode(rawEvents = []) {
 }
 
 /**
+ * Assembles a Soroban transaction from simulation results, automatically wrapping
+ * inside a CAP-0015 `FeeBumpTransaction` when `classicFee + resourceFee` exceeds
+ * Stellar's `uint32` single-transaction fee ceiling (`4,294,967,295` stroops).
+ */
+export function assembleSorobanTxSafe(
+  rawTx,
+  sim,
+  { networkPassphrase, feePayerKeypair, signers = [] } = {},
+) {
+  const netPass = networkPassphrase ?? rawTx.networkPassphrase;
+  const dedupSigners = [];
+  const seenKeys = new Set();
+  for (const kp of [...(feePayerKeypair ? [feePayerKeypair] : []), ...signers]) {
+    if (!kp) continue;
+    const pk = kp.publicKey();
+    if (!seenKeys.has(pk)) {
+      seenKeys.add(pk);
+      dedupSigners.push(kp);
+    }
+  }
+
+  let classicFee = 0n;
+  try {
+    classicFee = BigInt(rawTx.fee);
+  } catch {
+    classicFee = 0n;
+  }
+  const rawEnv = rawTx.toEnvelope();
+  if (rawEnv.type === "envelopeTypeTx" && rawEnv.value.tx.ext.type === "sorobanData") {
+    const priorResourceFee = BigInt(rawEnv.value.tx.ext.value.resourceFee?.toString() ?? 0);
+    if (classicFee >= priorResourceFee) {
+      classicFee -= priorResourceFee;
+    }
+  }
+
+  const builtSorobanData = sim.transactionData.build();
+  const resourceFee = BigInt(
+    sim.minResourceFee ?? builtSorobanData?.resourceFee?.toString() ?? 0,
+  );
+
+  if (classicFee + resourceFee <= MAX_UINT32_FEE) {
+    const tx = rpc.assembleTransaction(rawTx, sim).build();
+    for (const kp of dedupSigners) {
+      tx.sign(kp);
+    }
+    return { tx, innerTx: tx, isFeeBump: false };
+  }
+
+  const feePayer = feePayerKeypair ?? signers[0];
+  if (!feePayer) {
+    throw new Error(
+      `Soroban resourceFee (${resourceFee} stroops) exceeds Stellar's uint32 single-tx fee ceiling (4,294,967,295 stroops / 429.5 XLM) due to elevated network state rent; automatic int64 FeeBumpTransaction wrapping requires a local fee-payer Keypair.`,
+    );
+  }
+
+  const innerBuilder = TransactionBuilder.cloneFrom(rawTx, {
+    fee: "0",
+    networkPassphrase: netPass,
+  });
+  const invokeOp = rawTx.operations[0];
+  if (invokeOp?.type === "invokeHostFunction") {
+    const existingAuth = invokeOp.auth ?? [];
+    const authToUse = existingAuth.length > 0 ? existingAuth : (sim.result?.auth ?? []);
+    innerBuilder.clearOperations();
+    innerBuilder.addOperation(
+      Operation.invokeHostFunction({
+        source: invokeOp.source,
+        func: invokeOp.func,
+        auth: authToUse,
+      }),
+    );
+  }
+  const innerBase = innerBuilder.build();
+  const innerEnv = innerBase.toEnvelope();
+  innerEnv.value.tx.ext = xdr.TransactionExt.sorobanData(builtSorobanData);
+  const innerTx = new Transaction(innerEnv, netPass);
+  for (const kp of dedupSigners) {
+    innerTx.sign(kp);
+  }
+
+  const inclusionFeePerOp = classicFee > 0n ? classicFee : 100n;
+  const fb = TransactionBuilder.buildFeeBumpTransaction(
+    feePayer.publicKey(),
+    inclusionFeePerOp.toString(),
+    innerTx,
+    netPass,
+  );
+  fb.sign(feePayer);
+  return { tx: fb, innerTx, isFeeBump: true };
+}
+
+/**
  * Executes Protocol 30 two-pass enforcing simulation for custom `__check_auth` smart accounts:
  *   Pass 1: public `simulateTransaction` (recording) discovers auth tree + `latestLedger`.
  *   Sign:   signs matching `vaultContractId` auth entries with positive expiration ledger.
@@ -354,10 +449,14 @@ export async function prepareAndSignPqTransaction({
     );
   }
 
-  const finalTx = rpc.assembleTransaction(signedTx, sim2).build();
+  const assembled = assembleSorobanTxSafe(signedTx, sim2, {
+    networkPassphrase,
+    feePayerKeypair,
+  });
+  const finalTx = assembled.tx;
 
-  // Verify signed `op.auth` preservation across `assembleTransaction`.
-  const finalAuth = finalTx.operations[0]?.auth ?? [];
+  // Verify signed `op.auth` preservation across `assembleSorobanTxSafe`.
+  const finalAuth = assembled.innerTx.operations[0]?.auth ?? [];
   if (finalAuth.length !== signedAuth.length) {
     throw new Error(
       `Final transaction auth count mismatch: expected ${signedAuth.length}, got ${finalAuth.length}`,
@@ -370,10 +469,6 @@ export async function prepareAndSignPqTransaction({
         throw new Error("assembleTransaction dropped vault signatureScVal");
       }
     }
-  }
-
-  if (feePayerKeypair) {
-    finalTx.sign(feePayerKeypair);
   }
 
   const builtSorobanData = sim2.transactionData.build();

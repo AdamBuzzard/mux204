@@ -101,6 +101,9 @@ export function extractReadableErrorMessage(err) {
 
 export function formatWalletError(err) {
   const readable = extractReadableErrorMessage(err);
+  if (/exceeds the maximum uint32 value|uint32 single-tx fee ceiling/i.test(readable)) {
+    return "Stellar Testnet Soroban state rent is temporarily above the 429.5 XLM uint32 single-tx fee cap (Mainnet deploys for ~0.54 XLM). Use Live Demo (auto Fee-Bump) or inspect Pinned Proofs.";
+  }
   if (err?.contractErrorCode != null) {
     return `Error(Contract, #${err.contractErrorCode}): ${readable || "Contract rejected transaction."}`;
   }

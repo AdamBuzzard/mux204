@@ -22,6 +22,7 @@ export {
 export {
   MUX204_ERROR_NAMES,
   RestoreRequiredError,
+  assembleSorobanTxSafe,
   createFailoverRpcServer,
   extractContractErrorCode,
   prepareAndSignPqTransaction,

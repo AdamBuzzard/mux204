@@ -25,6 +25,7 @@ import {
   OPERATOR_SCHEME,
   PQ_SCHEME,
   RestoreRequiredError,
+  assembleSorobanTxSafe,
   buildCap67DepositFilters,
   bytesToHex,
   classifyCap67DepositEvent,
@@ -617,6 +618,47 @@ test("sim.js preserves high inclusion fees, catches restorePreamble, supports de
 
   const failover = createFailoverRpcServer(["https://rpc1.example", "https://rpc2.example"]);
   assert.equal(typeof failover.simulateTransaction, "function");
+
+  // CAP-0015 FeeBumpTransaction overflow fallback when resourceFee > uint32::MAX
+  const highFeeKp = Keypair.random();
+  const sdHigh = new SorobanDataBuilder()
+    .setResourceFee(10_500_000_000)
+    .setResources(5_500_000, 0, 0);
+  const simHigh = {
+    _parsed: true,
+    latestLedger: 1001,
+    minResourceFee: "10500000000",
+    transactionData: sdHigh,
+    events: [],
+    result: { auth: [], retval: xdr.ScVal.scvVoid() },
+  };
+  const signedAuthTx = TransactionBuilder.cloneFrom(tx, {
+    networkPassphrase: Networks.TESTNET,
+  })
+    .clearOperations()
+    .addOperation(
+      Operation.invokeHostFunction({
+        source: tx.operations[0].source,
+        func: tx.operations[0].func,
+        auth: [recordedEntry],
+      }),
+    )
+    .build();
+  const wrapped = assembleSorobanTxSafe(signedAuthTx, simHigh, {
+    networkPassphrase: Networks.TESTNET,
+    feePayerKeypair: highFeeKp,
+  });
+  assert.equal(wrapped.isFeeBump, true);
+  assert.equal(wrapped.innerTx.fee, "0");
+  assert.ok(BigInt(wrapped.tx.fee) > 10_500_000_000n);
+  assert.equal(wrapped.innerTx.operations[0].auth.length, 1);
+  assert.throws(
+    () =>
+      assembleSorobanTxSafe(signedAuthTx, simHigh, {
+        networkPassphrase: Networks.TESTNET,
+      }),
+    /uint32 single-tx fee ceiling/i,
+  );
 
   await assert.rejects(
     () =>

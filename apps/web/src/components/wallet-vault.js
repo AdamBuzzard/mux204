@@ -382,7 +382,7 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
             .join("")}
         </div>
       `
-      : `<p class="diff-caption">${w.depositsScanned ? "No unattributed CAP-0067 deposits found in the scanned window. Try Scan Deeper (~12h) or paste a tx hash above." : "After sending XLM or USDC to a W... address, click Scan Recent (~2h) or paste the tx hash."}</p>`;
+      : `<p class="diff-caption">${w.depositsScanned ? "No unattributed CAP-0067 deposits found in the scanned window. Try Scan Deeper (~12h) or paste a tx hash above." : "After sending XLM or USDC to a W-address, click Scan Recent (~2h) or paste the tx hash."}</p>`;
 
   const bucketRows = (w.snapshot?.buckets || [])
     .map((b) => {
@@ -412,7 +412,7 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
   return `
     <div class="wallet-ops-grid">
       <div class="wallet-subcard">
-        <span class="placard-label">Deposits (CAP-0084 W...)</span>
+        <span class="placard-label">Deposits (CAP-0084 W-address)</span>
         <h3>Receive &amp; Deposit</h3>
         <div class="qr-row">
           <div class="qr-frame">${qrSvg}</div>
@@ -421,14 +421,14 @@ function renderReceiveSubPanelHtml(w, txBlocked, { readOnly = false } = {}) {
               <label class="field-label" for="wallet-receive-mux">Sub-Account mux_id</label>
               <input id="wallet-receive-mux" class="text-input" type="text" inputmode="numeric" value="${escapeHtml(muxVal)}" />
             </div>
-            <p class="diff-caption">Use Deposit from Wallet below or a Protocol 30 Soroban token contract (SAC) transfer; do not paste raw <code>W...</code> into legacy classic-payment forms.</p>
+            <p class="diff-caption">Use Deposit from Wallet below or a Protocol 30 Soroban token contract (SAC) transfer; do not paste a raw <code>W-address</code> into legacy classic-payment forms.</p>
           </div>
         </div>
         <div class="keycard-strkey-well">
           <code class="w-full-code">${escapeHtml(activeW)}</code>
         </div>
         <div class="btn-cluster">
-          <button type="button" class="btn btn-secondary btn-compact" data-copy-value="${escapeHtml(activeW)}">Copy W...</button>
+          <button type="button" class="btn btn-secondary btn-compact" data-copy-value="${escapeHtml(activeW)}">Copy W-address</button>
         </div>
         <form id="wallet-deposit-form" class="wallet-inline-grid">
           <div class="field-group">
@@ -542,7 +542,7 @@ function renderMoveSubPanelHtml(w, txBlocked, check) {
                 </div>
               </div>
               <div class="field-group">
-                <label class="field-label" for="wallet-wd-to">Destination (G... / M... / C... / W...)</label>
+                <label class="field-label" for="wallet-wd-to">Destination (G, M, C, or W-address)</label>
                 <input id="wallet-wd-to" class="text-input" type="text" spellcheck="false" placeholder="${escapeHtml(w.walletAddress)}" value="${escapeHtml(w.wdTo)}" />
               </div>
               <div>

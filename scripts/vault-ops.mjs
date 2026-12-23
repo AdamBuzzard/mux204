@@ -91,8 +91,8 @@ function printUsage() {
 
 Commands:
   status        Read-only live posture, WASM hash, TTL, solvency, unallocated & bucket balances (no passphrase)
-  w-address     Offline CAP-0084 W... deposit address encoder (no passphrase)
-  reconcile     Scan CAP-0067 W... deposit events and call attribute_unallocated (sovereign)
+  w-address     Offline CAP-0084 W-address encoder (no passphrase)
+  reconcile     Scan CAP-0067 W-address deposit events and call attribute_unallocated (sovereign)
   transfer-sub  Internal zero-SAC sub-account transfer (transfer_sub, sovereign)
   withdraw      External payout from sub-account (operator44 or sovereign)
   set-operator  Configure or update OperatorMlDsa44 asset spend policy (sovereign)
@@ -105,9 +105,9 @@ Common options:
   --network <mainnet|testnet>      Target network (inferred from --keyfile when omitted)
   --rpc-url <url[,url2]>           Override RPC URL(s)
   --keyfile <abs-path>             Outside-repo manifest, encrypted .enc.json keystore, or legacy plaintext JSON
-  --vault <C...>                   Vault contract ID (for read-only status / w-address / extend-ttl)
+  --vault <C-address>                   Vault contract ID (for read-only status / w-address / extend-ttl)
   --mux <id[,id2]>                 Sub-account mux_id(s) (default: 1042,2001 for status)
-  --asset <XLM|USDC|C...|CODE:G..> Repeatable asset selector (defaults to XLM,USDC for status)
+  --asset <XLM|USDC|C-address|CODE:G-address> Repeatable asset selector (defaults to XLM,USDC for status)
   --signer <auto|hybrid|sovereign|operator44>
                                    Override signer mode (auto selects Hybrid pre-lockdown, Sovereign post-lockdown)
   --payer-keyfile <abs-path>       Outside-repo payer keystore (.enc.json or legacy JSON) for L1 gas fees
@@ -123,7 +123,7 @@ Subcommand options:
   withdraw:     --mux <id> --asset <spec> --to <G|M|C|W> --amount <stroops> [--use-submit-ops]
   set-operator: --asset <spec> --per-tx-cap <stroops> --daily-cap <stroops> [--valid-days <n>] (default: 365)
   lockdown:     --confirm-irreversible-lockdown (required safety gate)
-  keygen-cold:  --out <abs-path.enc.json> [--network mainnet|testnet] [--vault C...]
+  keygen-cold:  --out <abs-path.enc.json> [--network mainnet|testnet] [--vault C-address]
   seal:         Vault: --in <plain.json> --out-dir <outside-repo-dir> [--shred-source]
                 Payer: --payer --in <plain.json> --out <payer.enc.json> [--shred-source]
 
@@ -397,7 +397,7 @@ async function loadVaultSecretsForRole(filePath, secretTracker, { action, requir
     );
   }
   if (!StrKey.isValidContract(meta.vaultContractId)) {
-    throw new Error(`Keystore missing valid vaultContractId (C...): ${meta.resolvedPath}`);
+    throw new Error(`Keystore missing valid vaultContractId (C-address): ${meta.resolvedPath}`);
   }
   if (meta.role === KEYSTORE_ROLES.COLD) {
     throw new Error(
@@ -491,7 +491,7 @@ function resolveAssetSpec(spec, network) {
     const sacId = new Asset(code, issuer).contractId(networkPassphrase);
     return { symbol: code, sacId };
   }
-  throw new Error(`Invalid --asset "${raw}" (expected XLM, USDC, C... SAC ID, or CODE:ISSUER_G)`);
+  throw new Error(`Invalid --asset "${raw}" (expected XLM, USDC, C-address SAC ID, or CODE:ISSUER_G)`);
 }
 
 function selectDynamicFeeStroops(feeStats) {
@@ -943,7 +943,7 @@ async function handleStatus(opts, publicMeta) {
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
-    throw new Error("status requires --vault <C...> or --keyfile <path>");
+    throw new Error("status requires --vault <C-address> or --keyfile <path>");
   }
   const muxIds = parseMuxIds(opts.muxRaw, [1042n, 2001n]);
   const assetSpecs = opts.assets.length > 0 ? opts.assets : ["XLM", "USDC"];
@@ -1050,7 +1050,7 @@ async function handleStatus(opts, publicMeta) {
 function handleWAddress(opts, publicMeta) {
   const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
-    throw new Error("w-address requires --vault <C...> or --keyfile <path>");
+    throw new Error("w-address requires --vault <C-address> or --keyfile <path>");
   }
   const muxIds = parseMuxIds(opts.muxRaw, [1042n]);
   const entries = muxIds.map((muxId) => {
@@ -1077,7 +1077,7 @@ async function handleKeygenCold(opts, secretTracker) {
     throw new Error(`Invalid --network "${network}" (expected mainnet or testnet)`);
   }
   if (opts.vault && !StrKey.isValidContract(opts.vault)) {
-    throw new Error("--vault must be a valid C... contract ID");
+    throw new Error("--vault must be a valid C-address contract ID");
   }
 
   const cold87 = keygenMlDsa(PQ_SCHEME.MlDsa87);
@@ -1195,7 +1195,7 @@ async function handleSeal(opts) {
   }
   const outDir = assertOutsideRepo(opts.outDir, "output directory");
   if (!StrKey.isValidContract(raw.vaultContractId || "")) {
-    throw new Error("Input vault JSON is missing a valid vaultContractId (C...)");
+    throw new Error("Input vault JSON is missing a valid vaultContractId (C-address)");
   }
   if (!raw.pq44SecretKeyHex || !raw.opPq44IdHex) {
     throw new Error("Input vault JSON is missing required operator secret fields (pq44SecretKeyHex / opPq44IdHex)");
@@ -1769,7 +1769,7 @@ async function handleExtendTtl(opts, publicMeta, secretTracker) {
   const networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   const vaultId = opts.vault || publicMeta?.vaultContractId || "";
   if (!StrKey.isValidContract(vaultId)) {
-    throw new Error("extend-ttl requires --vault <C...> or --keyfile <path>");
+    throw new Error("extend-ttl requires --vault <C-address> or --keyfile <path>");
   }
   const assets = (opts.assets.length > 0 ? opts.assets : ["XLM", "USDC"]).map((s) =>
     resolveAssetSpec(s, network),

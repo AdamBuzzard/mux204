@@ -41,9 +41,9 @@ function renderWitnessLatticeSvg(seedHex) {
 }
 
 /**
- * CAP-0084 W... address anatomy card.
+ * CAP-0084 W-address anatomy card.
  */
-export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Address (0xB0)", copyId = "" } = {}) {
+export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W-address (0xB0)", copyId = "" } = {}) {
   try {
     const dec = decodeMuxedContractAddress(wAddress);
     const segVer = wAddress.slice(0, 2);
@@ -52,7 +52,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Add
     const segCrc = wAddress.slice(66);
 
     return `
-      <figure class="artifact-keycard" aria-label="CAP-0084 W... address structure">
+      <figure class="artifact-keycard" aria-label="CAP-0084 W-address structure">
         <div class="keycard-top">
           <span class="placard-label">${escapeHtml(label)}</span>
           <div class="keycard-top-right">
@@ -62,7 +62,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Add
             </svg>
             ${
               copyId
-                ? `<button type="button" class="btn-detent" data-copy-value="${escapeHtml(wAddress)}" id="${escapeHtml(copyId)}">Copy W...</button>`
+                ? `<button type="button" class="btn-detent" data-copy-value="${escapeHtml(wAddress)}" id="${escapeHtml(copyId)}">Copy W-address</button>`
                 : ""
             }
           </div>
@@ -70,7 +70,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Add
 
         <div class="keycard-strkey-well" aria-label="Segmented 69-character W StrKey">
           <span class="w-caliper w-caliper-ver" title="Version byte 0xB0 (1 byte)">${escapeHtml(segVer)}</span>
-          <span class="w-caliper w-caliper-contract" title="Soroban C... Contract Hash (32 bytes)">${escapeHtml(segContract)}</span>
+          <span class="w-caliper w-caliper-contract" title="Soroban C-address Contract Hash (32 bytes)">${escapeHtml(segContract)}</span>
           <span class="w-caliper w-caliper-mux" title="Big-endian u64 mux_id (8 bytes)">${escapeHtml(segMux)}</span>
           <span class="w-caliper w-caliper-crc" title="CRC16-XMODEM Checksum (2 bytes)">${escapeHtml(segCrc)}</span>
         </div>
@@ -98,7 +98,7 @@ export function renderTitaniumKeycardHtml(wAddress, { label = "CAP-0084 W... Add
   } catch (err) {
     return `
       <div class="callout callout-crimson" role="alert">
-        <strong>Invalid CAP-0084 W... Address:</strong> ${escapeHtml(err instanceof Error ? err.message : String(err))}
+        <strong>Invalid CAP-0084 W-address:</strong> ${escapeHtml(err instanceof Error ? err.message : String(err))}
       </div>
     `;
   }
@@ -489,7 +489,7 @@ export function renderSpoofGateHtml(spoofResult) {
       <div class="spoof-gate" data-tested="${String(tested)}">
         <div class="spoof-packet">
           <span class="placard-label">Untrusted Contract Event</span>
-          <code class="num">${escapeHtml(tested ? shortStr(spoofResult.fakeSacId, 10, 8) : "Untrusted C...5A5A")}</code>
+          <code class="num">${escapeHtml(tested ? shortStr(spoofResult.fakeSacId, 10, 8) : "Untrusted C-address")}</code>
         </div>
         <div class="spoof-barrier" aria-hidden="true">
           <span class="diff-lens-node">${tested ? "✕" : "│"}</span>

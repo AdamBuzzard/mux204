@@ -2,9 +2,9 @@ import { decodeMuxedContractAddress } from "@mux204/sdk";
 import { escapeHtml, shortStr } from "../lib/format.js";
 
 /**
- * Renders a color-coded 69-character Protocol 30 W... StrKey byte-anatomy view.
+ * Renders a color-coded 69-character Protocol 30 W-address StrKey byte-anatomy view.
  * Base32 characters map deterministically across:
- *   [0..1]   0xB0 version byte prefix ("W...")
+ *   [0..1]   0xB0 version byte prefix ("W")
  *   [2..52]  32-byte Soroban contract hash
  *   [53..65] 8-byte big-endian u64 mux_id
  *   [66..69] 2-byte CRC16-XMODEM checksum
@@ -28,7 +28,7 @@ export function renderWRibbonHtml(wAddress, { label = "CAP-0084 Virtual Address"
             copyId
               ? `<button type="button" class="btn btn-secondary btn-compact" data-copy-value="${escapeHtml(
                   wAddress,
-                )}" id="${escapeHtml(copyId)}">Copy W... Address</button>`
+                )}" id="${escapeHtml(copyId)}">Copy W-address</button>`
               : ""
           }
         </div>
@@ -36,7 +36,7 @@ export function renderWRibbonHtml(wAddress, { label = "CAP-0084 Virtual Address"
           <span class="w-seg w-seg-ver" title="Version byte 0xB0 (1 byte)">${escapeHtml(
             segVer,
           )}</span>
-          <span class="w-seg w-seg-contract" title="Soroban C... Contract Hash (32 bytes)">${escapeHtml(
+          <span class="w-seg w-seg-contract" title="Soroban C-address Contract Hash (32 bytes)">${escapeHtml(
             segContract,
           )}</span>
           <span class="w-seg w-seg-mux" title="Big-endian u64 mux_id (8 bytes)">${escapeHtml(
@@ -75,7 +75,7 @@ export function renderWRibbonHtml(wAddress, { label = "CAP-0084 Virtual Address"
   } catch (err) {
     return `
       <div class="callout" role="alert">
-        <strong>Invalid CAP-0084 W... Address:</strong> ${escapeHtml(
+        <strong>Invalid CAP-0084 W-address:</strong> ${escapeHtml(
           err instanceof Error ? err.message : String(err),
         )}
       </div>

@@ -807,8 +807,8 @@ function wireCodecInputs(root) {
       );
       out.innerHTML = `
         <div class="diff-lens-header">
-          <span class="placard-label">Encoded W... Address</span>
-          <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encoded)}">Copy W...</button>
+          <span class="placard-label">Encoded W-address</span>
+          <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encoded)}">Copy W-address</button>
         </div>
         <div class="num w-full-code">${escapeHtml(encoded)}</div>
       `;
@@ -949,7 +949,7 @@ async function runStepAction(stepId) {
         summary: `Passive XLM (${shortStr(res.xlmTx.txHash, 6, 6)}) and TUSD mint (${shortStr(res.tusdTx.txHash, 6, 6)}) attributed to #1042 with delta 0.`,
       };
       addReceipt({
-        title: "Step 02 — W... #1042 Deposit & CAP-0067 Reconcile",
+        title: "Step 02 — W-address #1042 Deposit & CAP-0067 Reconcile",
         statusLabel: "✓ RECONCILED",
         tone: "emerald",
         txHash: res.attrTusd.txHash,
@@ -1359,7 +1359,7 @@ async function runStepAction(stepId) {
       const encoded = encodeMuxedContractAddress(cId, muxStr);
       const decoded = decodeMuxedContractAddress(encoded);
       if (decoded.contractId !== cId || decoded.muxId.toString() !== BigInt(muxStr).toString()) {
-        throw new Error("CAP-0084 W... round-trip verification mismatch.");
+        throw new Error("CAP-0084 W-address round-trip verification mismatch.");
       }
       appState.inspectorWInput = encoded;
       appState.stepResults.S15 = {
@@ -1367,7 +1367,7 @@ async function runStepAction(stepId) {
         summary: `Offline round-trip exact: (${shortStr(cId, 8, 6)}, #${decoded.muxId}) → ${shortStr(encoded, 10, 8)} → CRC16 0x${decoded.crc16Hex.toUpperCase()}.`,
       };
       addReceipt({
-        title: "Step 15 — Offline CAP-0084 W... Round-Trip Verified",
+        title: "Step 15 — Offline CAP-0084 W-address Round-Trip Verified",
         statusLabel: "✓ CODEC EXACT",
         tone: "emerald",
         summary: appState.stepResults.S15.summary,
@@ -1654,7 +1654,7 @@ async function loadInspectedVault() {
     const extraAsset = f.extraAsset.trim();
     if (extraAsset) {
       if (!StrKey.isValidContract(extraAsset)) {
-        throw new Error("Extra SAC contract ID must be a valid 56-character C... StrKey.");
+        throw new Error("Extra SAC contract ID must be a valid 56-character C-address StrKey.");
       }
       if (!assets.some((a) => a.sacId === extraAsset)) {
         const rawSym = (f.extraSymbol.trim() || "CUSTOM").slice(0, 12);
@@ -1766,7 +1766,7 @@ async function assertActiveWalletConsistency(adapter, { checkAddress = true } = 
       zeroizeWalletSuite("Wallet extension returned an invalid address — RAM PQ keys zeroized.", {
         markAutoLocked: true,
       });
-      throw new Error("Wallet extension returned an invalid Stellar G... address.");
+      throw new Error("Wallet extension returned an invalid Stellar G-address.");
     }
     if (liveAddr && liveAddr !== walletState.walletAddress) {
       zeroizeWalletSuite("Wallet account switched in extension — RAM PQ keys zeroized.", {
@@ -1827,7 +1827,7 @@ async function handleWalletConnect(adapterId) {
     zeroizeWalletSuite(null);
     const conn = await adapter.connect();
     if (!StrKey.isValidEd25519PublicKey(conn.address || "")) {
-      throw new Error(`${adapter.name} returned an invalid Stellar G... address.`);
+      throw new Error(`${adapter.name} returned an invalid Stellar G-address.`);
     }
     walletState.adapterId = adapter.id;
     walletState.adapterName = adapter.name;
@@ -2213,7 +2213,7 @@ function renderWalletTab() {
       });
       trackWalletMuxId(muxId);
       addReceipt({
-        title: `Deposited ${formatStroops(amountStroops)} ${walletState.depositAsset} to W... #${muxId}`,
+        title: `Deposited ${formatStroops(amountStroops)} ${walletState.depositAsset} to W-address #${muxId}`,
         statusLabel: "✓ DEPOSITED",
         tone: "emerald",
         network: walletState.network,

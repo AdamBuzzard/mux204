@@ -34,11 +34,11 @@ function packUint64BE(muxId) {
 }
 
 /**
- * Encodes a Soroban contract ID (`C...`) and u64 muxId into a Protocol 30 `W...` StrKey.
+ * Encodes a Soroban contract ID (C-address) and u64 muxId into a Protocol 30 W-address StrKey.
  */
 export function encodeMuxedContractAddress(contractId, muxId) {
   if (!StrKey.isValidContract(contractId)) {
-    throw new TypeError(`Invalid Soroban contract ID (expected C...): ${contractId}`);
+    throw new TypeError(`Invalid Soroban contract ID (expected C-address): ${contractId}`);
   }
   const rawContract = StrKey.decodeContract(contractId);
   const packed = new Uint8Array(40);
@@ -48,20 +48,20 @@ export function encodeMuxedContractAddress(contractId, muxId) {
 }
 
 /**
- * Decodes a `W...` muxed contract address into `{ contractId, muxId, versionByte,
+ * Decodes a W-address into `{ contractId, muxId, versionByte,
  * versionPrefix, crc16Hex, contractIdHex, muxIdHex, rawPayloadBytes }`.
  */
 export function decodeMuxedContractAddress(wAddress) {
   if (!StrKey.isValidMuxedContract(wAddress)) {
-    throw new TypeError(`Invalid muxed contract address (expected W...): ${wAddress}`);
+    throw new TypeError(`Invalid muxed contract address (expected W-address): ${wAddress}`);
   }
   const rawPayloadBytes = Uint8Array.from(StrKey.decodeMuxedContract(wAddress));
   if (rawPayloadBytes.length !== 40) {
-    throw new Error(`Unexpected W... payload length ${rawPayloadBytes.length}`);
+    throw new Error(`Unexpected W-address payload length ${rawPayloadBytes.length}`);
   }
   const raw43 = decodeBase32(wAddress);
   if (raw43.length !== 43) {
-    throw new Error(`Unexpected W... StrKey decoded byte length ${raw43.length}`);
+    throw new Error(`Unexpected W-address StrKey decoded byte length ${raw43.length}`);
   }
   const contractBytes = rawPayloadBytes.subarray(0, 32);
   const muxIdBytes = rawPayloadBytes.subarray(32, 40);
@@ -237,7 +237,7 @@ export async function classifyCap67DepositEvent(evt, { vaultContractId, allowedS
 
 /**
  * Filters a batch of Soroban RPC events down to authentic CAP-0067 `transfer` & `mint`
- * passive deposits targeting `W...` sub-accounts of `vaultContractId`.
+ * passive deposits targeting W-address sub-accounts of `vaultContractId`.
  */
 export async function parseCap67DepositEvents(events, { vaultContractId, allowedSacIds }) {
   const deposits = [];

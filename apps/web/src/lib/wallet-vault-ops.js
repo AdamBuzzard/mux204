@@ -836,7 +836,7 @@ export async function walletWithdraw(
   { wallet, suite, network, vaultId, pqOnlyMode, muxId, assetSymbol, toAddress, amountStroops, signerMode, seqMap, onStage },
 ) {
   if (!isValidWithdrawDestination(toAddress)) {
-    throw new Error("Destination must be a valid Stellar G..., M..., C..., or W... address.");
+    throw new Error("Destination must be a valid Stellar G, M, C, or W-address.");
   }
   const sacs = getCanonicalSacs(network);
   const sacId = assetSymbol === "USDC" ? sacs.USDC : sacs.XLM;

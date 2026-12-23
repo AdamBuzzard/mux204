@@ -1,13 +1,13 @@
 # mux204: Stellar Protocol 30 Post-Quantum Treasury
 
-> Open-source (MIT / Apache-2.0) reference implementation of CAP-0084 `W...` virtual sub-accounts, CAP-0067 deposit reconciliation, CAP-0087 native NIST FIPS 204 `ML-DSA` authorization inside `__check_auth`, and CAP-0088 millisecond ledger clocks.
+> Open-source (MIT / Apache-2.0) reference implementation of CAP-0084 W-address virtual sub-accounts, CAP-0067 deposit reconciliation, CAP-0087 native NIST FIPS 204 `ML-DSA` authorization inside `__check_auth`, and CAP-0088 millisecond ledger clocks.
 
 ## Verified Protocol 30 Metrics
 - Isolated `ml_dsa_65_verify` host cost: `~2.54M` CPU (`~2.72M` with `Val` deserialization), vs. `3.00M` CPU for `secp256r1` passkeys.
 - Full end-to-end pure `ML-DSA-65` payout: `~5.19M` CPU (`1.30%` of the `400M` limit), `4,740 B`, `~0.0022 XLM` fee.
 - Live `ML-DSA-44` operator delta vs. classical Ed25519 (first-write `OperatorSpend`): `+991,938` CPU (`+0.25%`) and `+5,434` stroops (`+0.0005434 XLM`).
 - On-chain cold key storage (`ML-DSA-87`): `2,592 B` public key committed as a `32 B` SHA-256 hash (`81×` smaller at rest).
-- Sub-account receive reserve: `0 XLM` per user `W...` address (vs. `150,000+ XLM` locked for `100,000` classic `G...` accounts with one trustline each).
+- Sub-account receive reserve: `0 XLM` per user W-address (vs. `150,000+ XLM` locked for `100,000` classic G-address accounts with one trustline each).
 
 ## Modes (URL Parameters)
 - `?mode=demo`: Live Demo (15 sequential Testnet verification steps; ephemeral keys stay in browser RAM and are funded by Friendbot; no wallet required).
@@ -15,7 +15,7 @@
 - `?mode=demo&step=S01`: Deep link straight to any individual step (`S01` through `S15`).
 - `?mode=wallet`: Personal Vault (connect Varial/Freighter or LOBSTR, then unlock in-memory `ML-DSA` keys with a WebAuthn `PRF` passkey; supports Testnet and optional Mainnet signing).
 - `?mode=proofs`: Proofs & Vault Inspector (read-only pinned Testnet proof table, zero-TVL Mainnet canary, and live inspection for any deployed `mux204` contract).
-- `?mode=inspect&network=mainnet&vault=<C...>&mux=1042,2001`: Direct read-only view of a specific vault's balances and solvency state.
+- `?mode=inspect&network=mainnet&vault=<C-address>&mux=1042,2001`: Direct read-only view of a specific vault's balances and solvency state.
 
 ## Automation & Verification Selectors
 - Top-level mode tabs: `[data-testid="mode-demo"]`, `[data-testid="mode-wallet"]`, `[data-testid="mode-proofs"]`

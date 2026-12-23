@@ -176,7 +176,7 @@ test("parseU64MuxId enforces unsigned u64 bounds", () => {
   }
 });
 
-test("isValidWithdrawDestination accepts G..., M..., C..., W... and rejects invalid values", () => {
+test("isValidWithdrawDestination accepts G, M, C, and W-addresses and rejects invalid values", () => {
   const kp = Keypair.random();
   const gAddr = kp.publicKey();
   const mBytes = new Uint8Array(40);

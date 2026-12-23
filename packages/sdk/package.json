@@ -1,7 +1,7 @@
 {
   "name": "@mux204/sdk",
   "version": "0.1.0",
-  "description": "Protocol 30 mux204 post-quantum ML-DSA, two-pass enforcing simulation, CAP-0067 W... reconciliation, and CAP-0088 timestamp utilities",
+  "description": "Protocol 30 mux204 post-quantum ML-DSA, two-pass enforcing simulation, CAP-0067 W-address reconciliation, and CAP-0088 timestamp utilities",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "sideEffects": false,

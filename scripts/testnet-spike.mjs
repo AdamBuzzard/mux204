@@ -268,8 +268,8 @@ async function main() {
     proofs: {},
   };
 
-  // ── Proof 1: Passive W... SAC transfer + issuer TUSD mint + CAP-0067 + CAP-0088 + attribute_unallocated
-  console.log("1. Proof 1: Passive W... XLM transfer + TUSD issuer mint + CAP-0067/88 + reconcile...");
+  // ── Proof 1: Passive W-address SAC transfer + issuer TUSD mint + CAP-0067 + CAP-0088 + attribute_unallocated
+  console.log("1. Proof 1: Passive W-address XLM transfer + TUSD issuer mint + CAP-0067/88 + reconcile...");
   const tx1a = await submitStandardOp(
     server,
     customerKp,

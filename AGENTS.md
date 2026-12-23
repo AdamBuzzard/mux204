@@ -5,7 +5,7 @@ Operational rules for coding agents and maintainers working in `mux204`.
 ## Architecture & Module Map
 
 - `crates/mux204-verifier`: Pure `#![no_std]` FIPS 204 `ML-DSA`, Hybrid `AND`, CAP-0067 mux-id, and `CAP-0088-safe` sliding/per-ledger cap verification helpers.
-- `crates/mux204`: Core Soroban omnibus treasury (`__check_auth`, `W...` accounting, timelocked upgrades, cold recovery, operator generation wipes).
+- `crates/mux204`: Core Soroban omnibus treasury (`__check_auth`, W-address accounting, timelocked upgrades, cold recovery, operator generation wipes).
 - `packages/sdk`: `@mux204/sdk` browser/Node ESM library + `types/index.d.ts` + `test/sdk.test.mjs`.
 - `apps/web`: Vite web app (Live Demo, Personal Vault, and Proofs) serving static assets plus pinned `apps/web/public/mux204.wasm`, `llms.txt`, and `agent-guide.json`.
 - `scripts/verify-proofs.mjs` & `scripts/testnet-spike.mjs`: Live Stellar Testnet verification and proof scripts.
@@ -39,7 +39,7 @@ npm run verify:proofs
 ## Contract & Protocol 30 SDK Invariants
 
 1. **Frozen Contract Scope:** Do not alter `Error` discriminants (`1..=40`), `VaultSignature` tuple ordering, or `DataKey` variants in `crates/mux204/src/types.rs`; `test_xdr_discriminant_freeze_snapshot` enforces XDR parity.
-2. **CAP-0084 Storage Key Ban:** Never store serialized `MuxedAddress` (`W...`) keys in persistent storage; always split `(mux_id: u64, token: Address)` into `DataKey::SubBalance`.
+2. **CAP-0084 Storage Key Ban:** Never store serialized `MuxedAddress` (W-address) keys in persistent storage; always split `(mux_id: u64, token: Address)` into `DataKey::SubBalance`.
 3. **Two-Pass Enforcing Simulation (`packages/sdk/src/sim.js`):** Build `signedTx` without Pass 1 `sorobanData` before calling public `server.simulateTransaction(signedTx, undefined, "enforce")`, use `extractContractErrorCode` to unwrap `DiagnosticEvent` XDR `__check_auth` errors, and preserve `txHash` prior to broadcast in `submitOperations`.
 4. **CAP-0067 Allowlist Filters (`packages/sdk/src/cap67.js`):** Always filter events via `buildCap67DepositFilters` and fail closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`).
 5. **WASM Parity & No Unwraps:** Keep `apps/web/public/mux204.wasm` synced (`npm run sync:wasm`) and preserve `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`.
@@ -58,5 +58,5 @@ npm run verify:proofs
 ## Security & Privacy Hygiene
 
 - **Ephemeral Keys Only:** Generate signing keys via WebCrypto CSPRNG or `Keypair.random()` in RAM; never log seeds, persist keys, or attach signing material to `window`.
-- **No Hardcoded `G...` Literals:** Never commit literal Stellar account public keys in `apps/web/src` or `docs/`; derive canonical dummy accounts via `StrKey.encodeEd25519PublicKey(new Uint8Array(32))`.
+- **No Hardcoded G-address Literals:** Never commit literal Stellar account public keys in `apps/web/src` or `docs/`; derive canonical dummy accounts via `StrKey.encodeEd25519PublicKey(new Uint8Array(32))`.
 - **Protocol 30 Honesty:** Separate isolated host verify (`~2.54M` CPU per CAP-0087 cost model) from full-tx CPU (`~5.19M`), disclose the Ed25519 outer fee-payer boundary, and state explicitly that `mux204` is an unaudited prototype.

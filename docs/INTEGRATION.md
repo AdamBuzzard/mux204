@@ -1,6 +1,6 @@
 # `mux204` End-to-End Integration Guide
 
-Complete standalone reference for integrating **`mux204`** (`CAP-0084` `W...` sub-accounts, `CAP-0067` deposit reconciliation, `CAP-0087` native FIPS 204 `ML-DSA`, and `CAP-0088` millisecond ledger clocks) into any Stellar wallet, passkey identity app, payment checkout, anchor, or merchant treasury.
+Complete standalone reference for integrating **`mux204`** (`CAP-0084` W-address sub-accounts, `CAP-0067` deposit reconciliation, `CAP-0087` native FIPS 204 `ML-DSA`, and `CAP-0088` millisecond ledger clocks) into any Stellar wallet, passkey identity app, payment checkout, anchor, or merchant treasury.
 
 > **Prototype & Boundary Notice:** `mux204` targets `soroban-sdk 30.0.0` (`wasm32v1-none`) and has **not** undergone a third-party external security audit. Under Protocol 30, outer Layer-1 fee-payer envelopes remain classical Ed25519; treasury principal and policy changes are enforced inside `__check_auth` via NIST FIPS 204 `ML-DSA`.
 
@@ -48,7 +48,7 @@ export async function isWasmUploaded(rpcServer, hashHex = WASM_SHA256) {
 
 ## 2. Deterministic Vault Prediction & Zero-Keyfile Derivation
 
-`mux204` vaults require **no database and no stored keyfiles**. Derive a user's `C...` vault address and in-memory `DerivedVaultKeySuite` deterministically from their owner identifier, network passphrase, and slot (`0..9`):
+`mux204` vaults require **no database and no stored keyfiles**. Derive a user's C-address vault and in-memory `DerivedVaultKeySuite` deterministically from their owner identifier, network passphrase, and slot (`0..9`):
 
 ```js
 import { Networks } from "@stellar/stellar-sdk";
@@ -86,7 +86,7 @@ import { ENTROPY_DOMAINS, deriveVaultKeySuiteFromSymmetricEntropy } from "@mux20
 
 // prfOutputBytes: 32-byte Uint8Array returned by WebAuthn PRF on a STABLE rpId.
 const suite = await deriveVaultKeySuiteFromSymmetricEntropy({
-  ownerId: userStableId,          // e.g., Stellar G... address or passkey user handle (no delimiter chars)
+  ownerId: userStableId,          // e.g., Stellar G-address or passkey user handle (no delimiter chars)
   symmetricEntropyBytes: prfOutputBytes,
   networkPassphrase,
   vaultSlot: 0,
@@ -137,9 +137,9 @@ Prepare/assemble via Soroban RPC (`server.prepareTransaction(tx)`), sign with th
 
 ---
 
-## 4. Receiving Deposits & Checkout (`CAP-0084` `W...` + `CAP-0067`)
+## 4. Receiving Deposits & Checkout (`CAP-0084` W-address + `CAP-0067`)
 
-### Generate Per-User or Per-Order `W...` Addresses
+### Generate Per-User or Per-Order W-addresses
 
 Assign each user, invoice, or order a unique unsigned 64-bit integer `mux_id`:
 
@@ -147,15 +147,15 @@ Assign each user, invoice, or order a unique unsigned 64-bit integer `mux_id`:
 import { decodeMuxedContractAddress, encodeMuxedContractAddress } from "@mux204/sdk";
 
 const invoiceWAddress = encodeMuxedContractAddress(vaultId, 1042n);
-// 69-char W... StrKey (0xB0 + 32 B contract hash + 8 B BE mux_id + CRC16)
+// 69-char W-address StrKey (0xB0 + 32 B contract hash + 8 B BE mux_id + CRC16)
 const decoded = decodeMuxedContractAddress(invoiceWAddress);
 // { contractId: vaultId, muxId: 1042n, versionByte: 0xB0, versionPrefix: "W", ... }
 ```
 
 ### Important Payment Rail Constraint
 
-- **Use Soroban SAC `transfer` (or `mux204::deposit_muxed`)** when sending to a `W...` address. Classic `Operation.payment` envelopes cannot target `W...` StrKeys directly.
-- When calling `mux204::deposit_muxed(from, to_w, token, amount)`, the contract passes the un-muxed vault `C...` address to `SAC.transfer` so passive `CAP-0067` reconciliation can **never** double-count an atomic deposit.
+- **Use Soroban SAC `transfer` (or `mux204::deposit_muxed`)** when sending to a W-address. Classic `Operation.payment` envelopes cannot target W-address StrKeys directly.
+- When calling `mux204::deposit_muxed(from, to_w, token, amount)`, the contract passes the un-muxed vault C-address to `SAC.transfer` so passive `CAP-0067` reconciliation can **never** double-count an atomic deposit.
 
 ### Paginated `CAP-0067` Event Scanning & Reconciliation
 
@@ -321,9 +321,9 @@ Common custom `__check_auth` error codes recovered from `DiagnosticEvent` XDR:
 
 ## 7. Dual-Rail Checkout & Naming Integration Pattern
 
-Applications and naming registries that already route **classic `G...` rails** (cross-chain bridges/solvers, legacy `SEP-0007` payment URIs, or un-muxed settlement APIs) should **not** overwrite a merchant's single classic address field with a `mux204` vault `C...` ID.
+Applications and naming registries that already route **classic G-address rails** (cross-chain bridges/solvers, legacy `SEP-0007` payment URIs, or un-muxed settlement APIs) should **not** overwrite a merchant's single classic address field with a `mux204` vault C-address.
 
-1. **Separate Optional Vault Pointer:** Store the `mux204` vault contract ID (`C...`, validated strictly via `StrKey.isValidContract` — never a pre-muxed `W...` or classic `G...`/`M...`) in a dedicated optional record alongside the existing classic `G...` address (e.g., `pay_vault_address` next to `pay_address`).
-2. **Legacy Single-Rail Compatibility:** If an integration only has the vault pointer in the primary address field (`C...`/`W...`), treat the classic `G...` rail as absent rather than falling back silently to an account owner key.
-3. **Single Unified Checkout Sheet:** Route direct Stellar `CAP-0084` `W...` SAC transfers to the vault `C...` address (deriving a deterministic per-order `mux_id` and omitting classic `MEMO_TEXT`), while routing cross-chain bridges and `SEP-0007` QR flows to the un-muxed classic `G...` address inside the same checkout session.
-4. **Rail-Locked Settlement Verification:** Never sum inbound transfers across `C...` and `G...` in one transaction. Verify `C...` vault settlements strictly by matching `CAP-0067` `to_muxed_id === expectedMuxedId` (rejecting un-muxed `C...` transfers that only carry an outer `MEMO_TEXT`), and verify classic `G...` settlements by exact `MEMO_TEXT` or `M...` `muxedId`.
+1. **Separate Optional Vault Pointer:** Store the `mux204` vault contract ID (C-address, validated strictly via `StrKey.isValidContract` — never a pre-muxed W-address or classic G-address/M-address) in a dedicated optional record alongside the existing classic G-address (e.g., `pay_vault_address` next to `pay_address`).
+2. **Legacy Single-Rail Compatibility:** If an integration only has the vault pointer in the primary address field (C-address or W-address), treat the classic G-address rail as absent rather than falling back silently to an account owner key.
+3. **Single Unified Checkout Sheet:** Route direct Stellar `CAP-0084` W-address SAC transfers to the vault C-address (deriving a deterministic per-order `mux_id` and omitting classic `MEMO_TEXT`), while routing cross-chain bridges and `SEP-0007` QR flows to the un-muxed classic G-address inside the same checkout session.
+4. **Rail-Locked Settlement Verification:** Never sum inbound transfers across C-addresses and G-addresses in one transaction. Verify C-address vault settlements strictly by matching `CAP-0067` `to_muxed_id === expectedMuxedId` (rejecting un-muxed C-address transfers that only carry an outer `MEMO_TEXT`), and verify classic G-address settlements by exact `MEMO_TEXT` or M-address `muxedId`.

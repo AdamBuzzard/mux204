@@ -73,7 +73,7 @@ function renderInlineCodecHtml(state) {
     <div class="exhibit-stack">
       <div class="field-row">
         <div class="field-group">
-          <label for="input-w-decode" class="field-label">Decode Existing W... Address</label>
+          <label for="input-w-decode" class="field-label">Decode Existing W-address</label>
           <input id="input-w-decode" type="text" class="text-input" spellcheck="false" autocomplete="off" value="${escapeHtml(wVal)}" />
         </div>
       </div>
@@ -82,7 +82,7 @@ function renderInlineCodecHtml(state) {
       </div>
       <div class="field-row">
         <div class="field-group">
-          <label for="input-c-encode" class="field-label">Contract ID (C...)</label>
+          <label for="input-c-encode" class="field-label">Contract ID (C-address)</label>
           <input id="input-c-encode" type="text" class="text-input" spellcheck="false" autocomplete="off" value="${escapeHtml(state.inspectorContractInput || "")}" />
         </div>
       </div>
@@ -96,8 +96,8 @@ function renderInlineCodecHtml(state) {
         ${
           encodedPreview
             ? `<div class="diff-lens-header">
-                 <span class="placard-label">Encoded W... Address</span>
-                 <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encodedPreview)}">Copy W...</button>
+                 <span class="placard-label">Encoded W-address</span>
+                 <button type="button" class="btn-detent" data-copy-value="${escapeHtml(encodedPreview)}">Copy W-address</button>
                </div>
                <div class="num w-full-code">${escapeHtml(encodedPreview)}</div>`
             : `<div class="callout callout-crimson" role="alert">${escapeHtml(encodeErr)}</div>`
@@ -334,7 +334,7 @@ function renderArrivalPlinthHtml(state) {
         <p class="editorial-lead">
           Classic Stellar accounts lock XLM reserves for every user. <code>mux204</code> is a
           39,753-byte Soroban contract that receives deposits across unlimited zero-rent
-          <code>W...</code> sub-accounts and authorizes payouts with native NIST FIPS 204
+          <code>W-address</code> sub-accounts and authorizes payouts with native NIST FIPS 204
           <code>ML-DSA</code> inside <code>__check_auth</code>.
         </p>
       </div>
@@ -404,7 +404,7 @@ function renderArrivalPlinthHtml(state) {
         <summary>New to Stellar Protocol 30? Four concepts explained</summary>
         <dl class="spec-grid">
           <div>
-            <dt>W... Address (CAP-0084)</dt>
+            <dt>W-address (CAP-0084)</dt>
             <dd>Virtual deposit address encoding a vault contract ID plus a 64-bit customer ID (<code>mux_id</code>) with 0 XLM per-user reserve.</dd>
           </div>
           <div>

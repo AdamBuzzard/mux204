@@ -6,7 +6,7 @@
 ## Problem
 
 1. **Recording Mode Skips `__check_auth`**: In `record` mode, Soroban Host substitutes an emulated placeholder footprint (`512` bytes) and never executes the account contract's `__check_auth` function. Submitted transactions assembled directly from Pass 1 fail on-chain with under-metered CPU instructions, missing WASM verification cost, and mis-sized `signature` XDR bandwidth.
-2. **`assembleTransaction` Auth Preservation and Expiration Zero-Trap**: SDK builders fail or trigger auth failures if `signatureExpirationLedger` remains `0` or if `authorizeEntry` receives raw bytes for a `C...` contract credential instead of `{ signatureScVal }`.
+2. **`assembleTransaction` Auth Preservation and Expiration Zero-Trap**: SDK builders fail or trigger auth failures if `signatureExpirationLedger` remains `0` or if `authorizeEntry` receives raw bytes for a C-address contract credential instead of `{ signatureScVal }`.
 3. **Top-Level Error Flattening (`Error(Auth, InvalidAction)`)**: Live Testnet runs showed that when `__check_auth` returns a typed contract error (`Error::DirectExternalCallForbidden = #4`, `Error::PqOnlyModeActive = #8`, `Error::PerTxCapExceeded = #13`, `Error::InvalidSigner = #6`), RPC returns only `"HostError: Error(Auth, InvalidAction)"` in `rawSim.error`, burying the contract error code inside `DiagnosticEvent` XDR frames.
 
 ## Decision

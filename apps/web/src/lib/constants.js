@@ -43,7 +43,7 @@ export const PINNED_MAINNET_CANARY = {
   rows: [
     {
       proof: "1a",
-      action: "Passive W... XLM (0.20 XLM) + Circle USDC (0.10 USDC) deposits & CAP-0067 attribute_unallocated",
+      action: "Passive W-address XLM (0.20 XLM) + Circle USDC (0.10 USDC) deposits & CAP-0067 attribute_unallocated",
       outcome: "Confirmed",
       outcomeTone: "emerald",
       cpu: "—",
@@ -155,7 +155,7 @@ export function explorerContractUrl(contractId, network = "testnet") {
 export const VERIFIED_SPIKE_ROWS = [
   {
     proof: "1a–1c",
-    action: "Passive W... XLM transfer + TUSD mint + CAP-0067 Fake-SAC & CAP-0088 closeTimeMs",
+    action: "Passive W-address XLM transfer + TUSD mint + CAP-0067 Fake-SAC & CAP-0088 closeTimeMs",
     outcome: "Confirmed",
     outcomeTone: "emerald",
     cpu: "—",

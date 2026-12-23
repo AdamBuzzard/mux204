@@ -50,11 +50,11 @@ All exports match [`types/index.d.ts`](./types/index.d.ts) and [`src/index.js`](
 | `MUX204_ERROR_NAMES` | Maps every contract error discriminant `1..=40` to its exact Rust variant name |
 | `RestoreRequiredError` | Thrown when Pass 2 reports `restorePreamble` so callers can submit archival restoration first |
 
-### 3. `CAP-0084` `W...` StrKey & `CAP-0067` Deposit Reconciliation (`cap67.js`)
+### 3. `CAP-0084` W-address StrKey & `CAP-0067` Deposit Reconciliation (`cap67.js`)
 
 | Export | Purpose |
 | --- | --- |
-| `encodeMuxedContractAddress(contractId, muxId)` | Encodes `(C..., u64)` to a 69-char `W...` StrKey (`0xB0` + 32 B hash + 8 B BE `mux_id` + CRC16) |
+| `encodeMuxedContractAddress(contractId, muxId)` | Encodes `(C-address, u64)` to a 69-char W-address StrKey (`0xB0` + 32 B hash + 8 B BE `mux_id` + CRC16) |
 | `decodeMuxedContractAddress(wAddress)` | Validates checksum and extracts `{ contractId, muxId, versionByte, versionPrefix, crc16Hex, ... }` |
 | `buildCap67DepositFilters({ vaultContractId, allowedSacIds })` | Builds strict Soroban RPC `EventFilter[]` for allowlisted SAC `transfer`/`mint` events |
 | `classifyCap67DepositEvent(evt, opts)` | Fail-closed classifier returning `{ accepted: true, deposit }` or `{ accepted: false, reason }` |
@@ -75,7 +75,7 @@ All exports match [`types/index.d.ts`](./types/index.d.ts) and [`src/index.js`](
 | `ENTROPY_DOMAINS` | Domain tags: `SEP53`, `MANAGE_DATA_V1`, `PASSKEY_PRF`, `SEP53_PRF`, `MANAGE_DATA_PRF` |
 | `PQ_DERIVATION_MIN_PASSPHRASE_LENGTH`, `DEFAULT_PQ_PBKDF2_ITERATIONS` | Passphrase fallback constants (`>= 12` chars, `600,000` PBKDF2-SHA-512 rounds) |
 | `deriveVaultSalt({ networkPassphrase, walletAddress, vaultSlot? })` | Deterministic 32-byte `CREATE_CONTRACT` salt for slots `0..9` |
-| `predictVaultContractId({ networkPassphrase, walletAddress, vaultSlot?, salt? })` | Predicts the exact `C...` contract ID before deployment |
+| `predictVaultContractId({ networkPassphrase, walletAddress, vaultSlot?, salt? })` | Predicts the exact C-address contract ID before deployment |
 | `buildCreateVaultOperation(opts)` | Builds the 5-arg `CAP-0058` `createCustomContract` operation with `mux204.__constructor` |
 | `buildPqDerivationChallenge`, `canonicalizeSep53Signature` | Origin-free SEP-0053 challenge builder and signature canonicalizer/verifier |
 | `buildManageDataEntropyTx`, `verifyManageDataEntropySignature` | Triple-layer unbroadcastable `manageData` entropy challenge (`seq = 0`, `fee = 0`, expired 1970) |
@@ -95,7 +95,7 @@ All exports match [`types/index.d.ts`](./types/index.d.ts) and [`src/index.js`](
 
 ## Minimal Examples
 
-### Encode a `W...` Deposit Address & Parse `CAP-0067` Events
+### Encode a W-address Deposit & Parse `CAP-0067` Events
 
 ```js
 import {

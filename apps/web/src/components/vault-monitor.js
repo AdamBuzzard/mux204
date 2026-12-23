@@ -305,7 +305,7 @@ function renderInspectResultsHtml(snap) {
     .join("");
 
   const isUnverifiedWasm = snap.matchesPinnedWasm !== true;
-  const copyWLabel = isUnverifiedWasm ? "Copy Unverified W..." : "Copy W...";
+  const copyWLabel = isUnverifiedWasm ? "Copy Unverified W-address" : "Copy W-address";
   const unverifiedBannerHtml = isUnverifiedWasm
     ? `
       <div class="callout callout-crimson" role="alert">
@@ -332,7 +332,7 @@ function renderInspectResultsHtml(snap) {
       return `
         <tr>
           <th scope="row" class="num">#${escapeHtml(b.muxId.toString())}</th>
-          <td data-label="W... Deposit Address" class="num">
+          <td data-label="W-address Deposit" class="num">
             <div class="monitor-w-cell">
               <span title="${escapeHtml(b.wAddress)}">${escapeHtml(shortStr(b.wAddress, 12, 10))}</span>
               <button
@@ -416,12 +416,12 @@ function renderInspectResultsHtml(snap) {
     <div tabindex="0" role="region" aria-labelledby="monitor-buckets-caption" class="table-wrapper">
       <table class="monitor-table">
         <caption id="monitor-buckets-caption">
-          Sub-Account Buckets &amp; CAP-0084 <code>W...</code> Deposit Addresses
+          Sub-Account Buckets &amp; CAP-0084 <code>W-address</code> Deposits
         </caption>
         <thead>
           <tr>
             <th scope="col">mux_id</th>
-            <th scope="col">Deterministic W... Deposit Address</th>
+            <th scope="col">Deterministic W-address Deposit</th>
             ${bucketHeadersHtml}
           </tr>
         </thead>
@@ -440,7 +440,7 @@ function renderInspectModeHtml(state) {
     : "";
   const resultsHtml = state.inspectSnapshot
     ? renderInspectResultsHtml(state.inspectSnapshot)
-    : `<p class="muted-text">Enter any deployed <code>mux204</code> contract ID (<code>C...</code>) on Stellar Mainnet or Testnet to inspect live solvency, unallocated deposits, WASM hash, TTL, and <code>W...</code> bucket balances.</p>`;
+    : `<p class="muted-text">Enter any deployed <code>mux204</code> contract ID (<code>C-address</code>) on Stellar Mainnet or Testnet to inspect live solvency, unallocated deposits, WASM hash, TTL, and <code>W-address</code> bucket balances.</p>`;
 
   return `
     <div class="panel-head-row">
@@ -458,14 +458,14 @@ function renderInspectModeHtml(state) {
         </div>
 
         <div class="field-group monitor-field-wide">
-          <label class="field-label" for="inspect-vault-id">Vault Contract ID (C...)</label>
+          <label class="field-label" for="inspect-vault-id">Vault Contract ID (C-address)</label>
           <input
             id="inspect-vault-id"
             class="text-input"
             type="text"
             spellcheck="false"
             autocomplete="off"
-            placeholder="C..."
+            placeholder="C-address (56-char StrKey)"
             value="${escapeHtml(f.vaultId)}"
           />
         </div>
@@ -486,7 +486,7 @@ function renderInspectModeHtml(state) {
 
       <div class="field-row">
         <div class="field-group monitor-field-wide">
-          <label class="field-label" for="inspect-extra-asset">Extra SAC Contract (optional C...)</label>
+          <label class="field-label" for="inspect-extra-asset">Extra SAC Contract (optional C-address)</label>
           <input
             id="inspect-extra-asset"
             class="text-input"

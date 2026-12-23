@@ -97,7 +97,7 @@ function zeroizeBuffer(buf) {
 export function buildPqDerivationChallenge({ networkPassphrase, walletAddress, vaultSlot = 0 }) {
   const netTag = resolveNetworkTag(networkPassphrase);
   if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
-    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G-address public key");
   }
   const slot = validateSlot(vaultSlot);
   return `mux204:v1:pq-derive\nnetwork=${netTag}\nwallet=${walletAddress}\nslot=${slot}`;
@@ -152,7 +152,7 @@ export function canonicalizeSep53Signature({
   challenge,
 }) {
   if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
-    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G-address public key");
   }
   if (signerAddress && signerAddress !== walletAddress) {
     throw new Error(
@@ -180,14 +180,14 @@ export function canonicalizeSep53Signature({
 export async function deriveVaultSalt({ networkPassphrase, walletAddress, vaultSlot = 0 }) {
   const netTag = resolveNetworkTag(networkPassphrase);
   if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
-    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G-address public key");
   }
   const slot = validateSlot(vaultSlot);
   return sha256Bytes(`mux204:v1:vault-salt|${netTag}|${walletAddress}|${slot}`);
 }
 
 /**
- * Deterministically predicts the vault C... contract ID before deployment (zero localStorage).
+ * Deterministically predicts the vault C-address contract ID before deployment (zero localStorage).
  */
 export async function predictVaultContractId({
   networkPassphrase,
@@ -197,7 +197,7 @@ export async function predictVaultContractId({
 }) {
   resolveNetworkTag(networkPassphrase);
   if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
-    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G-address public key");
   }
   const salt32 =
     salt instanceof Uint8Array
@@ -266,7 +266,7 @@ export function verifyManageDataEntropySignature({
   networkPassphrase,
 }) {
   if (!StrKey.isValidEd25519PublicKey(walletAddress || "")) {
-    throw new Error("walletAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("walletAddress must be a valid Stellar Ed25519 G-address public key");
   }
   if (typeof signedTxXdr !== "string" || signedTxXdr.trim().length === 0) {
     throw new Error("signedTxXdr must be a non-empty base64 string");
@@ -319,7 +319,7 @@ export function buildCreateVaultOperation({
   reconcilerAddress = null,
 }) {
   if (!StrKey.isValidEd25519PublicKey(deployerAddress || "")) {
-    throw new Error("deployerAddress must be a valid Stellar Ed25519 G... public key");
+    throw new Error("deployerAddress must be a valid Stellar Ed25519 G-address public key");
   }
   const wasmHash =
     wasmHashHex instanceof Uint8Array

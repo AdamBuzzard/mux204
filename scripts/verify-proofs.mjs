@@ -54,12 +54,12 @@ const PROOF_TRANSACTIONS = [
   },
   {
     id: "1a",
-    label: "Passive XLM SAC transfer -> W...",
+    label: "Passive XLM SAC transfer -> W-address",
     hash: "235cfeef76f553c9a0d267c4b1072a0505740e9c292fe51f00d2993ba4b46bee",
   },
   {
     id: "1b",
-    label: "Classic TUSD issuer mint -> W...",
+    label: "Classic TUSD issuer mint -> W-address",
     hash: "202bf9a6f3fc495489f0c21c45d5db54ea3bb881e8f7c21c2a8bbe057601d1ac",
   },
   {
@@ -187,7 +187,7 @@ function verifyCap84MuxedRoundTrip() {
   assert.equal(decoded.versionByte, 0xb0);
   assert.equal(decoded.crc16Hex, "ad8c");
   console.log(
-    `[2/4] CAP-0084 W... Round-Trip OK: ${encoded} -> version=0x${decoded.versionByte.toString(
+    `[2/4] CAP-0084 W-address Round-Trip OK: ${encoded} -> version=0x${decoded.versionByte.toString(
       16,
     )}, muxId=${decoded.muxId}, crc16=0x${decoded.crc16Hex}`,
   );

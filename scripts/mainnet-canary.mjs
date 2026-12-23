@@ -598,7 +598,7 @@ async function main() {
   }
   if (opts.externalEd25519Pubkey) {
     if (!StrKey.isValidEd25519PublicKey(opts.externalEd25519Pubkey)) {
-      throw new Error("--external-ed25519-pubkey must be a valid G... Ed25519 public key");
+      throw new Error("--external-ed25519-pubkey must be a valid G-address Ed25519 public key");
     }
     externalEdPubkeyBytes = Uint8Array.from(StrKey.decodeEd25519PublicKey(opts.externalEd25519Pubkey));
   }
@@ -749,7 +749,7 @@ async function main() {
     assert.equal(StrKey.isValidContract(vaultContractId), true);
     const w1042 = encodeMuxedContractAddress(vaultContractId, 1042n);
     console.log(`[deploy] Vault Contract ID: ${vaultContractId}`);
-    console.log(`[deploy] Sample W... (#1042): ${w1042}`);
+    console.log(`[deploy] Sample W-address (#1042): ${w1042}`);
 
     const hybridSign = edSovKp ? makeHybridSigner({ edSovKp, pq65, pq65Hash }) : null;
     const sovPqSign = makeSovereignPqSigner({ pq65, pq65Hash });
@@ -1117,8 +1117,8 @@ async function main() {
       });
     }
 
-    // Step 1: Passive W... deposits + CAP-0067 attribution
-    console.log("[step 1] Sending passive W... deposits & reconciling via CAP-0067...");
+    // Step 1: Passive W-address deposits + CAP-0067 attribution
+    console.log("[step 1] Sending passive W-address deposits & reconciling via CAP-0067...");
     let minLedger = Infinity;
     let maxLedger = 0;
     for (const a of assets) {

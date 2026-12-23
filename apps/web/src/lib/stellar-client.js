@@ -314,7 +314,7 @@ export async function inspectAnyVaultSnapshot(
 ) {
   const cleanVaultId = String(vaultId ?? "").trim();
   if (!StrKey.isValidContract(cleanVaultId)) {
-    throw new Error("Enter a valid Soroban vault contract ID (56-character C... StrKey).");
+    throw new Error("Enter a valid Soroban vault contract ID (56-character C-address StrKey).");
   }
   const normalizedNetwork = network === "testnet" ? "testnet" : "mainnet";
   const networkPassphrase = normalizedNetwork === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
@@ -372,7 +372,7 @@ export async function inspectAnyVaultSnapshot(
       const symbol = String(asset.symbol || "TOKEN").trim().slice(0, 12);
       const sacId = String(asset.sacId || "").trim();
       if (!StrKey.isValidContract(sacId)) {
-        return { symbol, sacId, error: "Invalid C... SAC contract ID." };
+        return { symbol, sacId, error: "Invalid C-address SAC contract ID." };
       }
       const settled = await Promise.allSettled([
         queryReadOnly(targetServer, cleanVaultId, "total_allocated", [scAddr(sacId)], networkPassphrase),
@@ -1117,7 +1117,7 @@ async function deployAndConfigureEphemeralVault({
 export async function runStep1DepositAndReconcile(session, muxId = session.defaultMuxId, onStage) {
   const targetW = encodeMuxedContractAddress(session.vaultContractId, muxId);
   const seqMap = getHighWaterSeqMap(session);
-  onStage?.("broadcast_start", { detail: "Sending 50 XLM + 25 TUSD to W... address" });
+  onStage?.("broadcast_start", { detail: "Sending 50 XLM + 25 TUSD to W-address" });
 
   const xlmTx = await submitStandardOp(
     session.server,

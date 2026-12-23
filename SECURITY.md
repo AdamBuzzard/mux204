@@ -6,7 +6,7 @@
 
 - [`crates/mux204`](crates/mux204) — Protocol 30 smart-account omnibus vault contract (`39,753` B compiled WASM).
 - [`crates/mux204-verifier`](crates/mux204-verifier) — Standalone `#![no_std]` FIPS 204 `ML-DSA` verification, `Hybrid AND`, `CAP-0088-safe` cap math, and `CAP-0067` helpers (`#![deny(clippy::unwrap_used)]`).
-- [`packages/sdk`](packages/sdk) — `@mux204/sdk` two-pass enforcing simulator, `W...` StrKey codec, `CAP-0067` event classifier, and XDR error decoder.
+- [`packages/sdk`](packages/sdk) — `@mux204/sdk` two-pass enforcing simulator, W-address StrKey codec, `CAP-0067` event classifier, and XDR error decoder.
 - [`apps/web`](apps/web) — Static browser mux204 Web App supporting both the ephemeral Testnet walkthrough and Zero-Keyfile Browser Wallet Mode (Testnet & Mainnet).
 
 ## Protocol 30 Boundary & Outer Fee-Payers
@@ -24,7 +24,7 @@ Under Stage 1 of Stellar's post-quantum rollout (Protocol 30 / `CAP-0087`), `ML-
 - **`81×` Hash-Committed Cold Recovery & `O(1)` Epoch Wipe (`#6 InvalidSigner`):** Only the 32-byte SHA-256 digest of the offline `ML-DSA-87` root public key (`2,592` B) sits on-chain (`ColdRecoveryPkHash`). Executing `execute_cold_recovery` verifies the root signature against role context `mux204:v1:cold_recovery` and increments `SignerEpoch`, invalidating all prior epoch keys, operators, reconcilers, and pending upgrades in `O(1)`.
 - **7-Day Timelocked Upgrades (`#37 UpgradeTimelocked`):** WASM upgrades require `propose_upgrade` (`604,800s` delay) before `execute_upgrade` and can be disabled irreversibly via `freeze_upgrades`.
 - **`CAP-0088-Safe` Persistent Rate Caps (`#13 PerTxCapExceeded`):** Operator per-asset caps (`per_tx_cap`, 24h rolling `daily_cap`, and per-ledger burst totals) live in persistent storage keyed by `(epoch, op_id, gen, token)` and use timestamp rollover math resilient to sub-5-second ledgers.
-- **Fail-Closed `CAP-0067` Accounting & Regulated Assets:** Passive `W...` deposit attribution verifies trusted SAC contract IDs, excludes self-transfers and failed calls, deduplicates by `sha256(txHash:eventId)`, and enforces `sac.balance(self) - total_allocated >= amount`. Issuer clawbacks are settled monotonically via deficit-bounded `reconcile_clawback`.
+- **Fail-Closed `CAP-0067` Accounting & Regulated Assets:** Passive W-address deposit attribution verifies trusted SAC contract IDs, excludes self-transfers and failed calls, deduplicates by `sha256(txHash:eventId)`, and enforces `sac.balance(self) - total_allocated >= amount`. Issuer clawbacks are settled monotonically via deficit-bounded `reconcile_clawback`.
 
 ## Browser Key Lifecycle (`apps/web`)
 

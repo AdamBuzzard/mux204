@@ -28,8 +28,8 @@ Verified from live Mainnet settings (`stellar network settings --network mainnet
 
 | Proof | Action & Cryptographic Path | Outcome | Full-Tx CPU (`% of 400M`) | Post-Sign Bytes (`% of 132,096 B`) | Fee Charged (Stroops / XLM) | Live Testnet Tx Hash / Error |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1a | Passive XLM SAC `transfer` -> `W...` (`mux_id = 1042`) | Confirmed | — | — | — | `235cfeef76f553c9a0d267c4b1072a0505740e9c292fe51f00d2993ba4b46bee` |
-| 1b | Classic `TUSD` issuer `transfer` -> `W...` (CAP-0067 `mint`) | Confirmed | — | — | — | `202bf9a6f3fc495489f0c21c45d5db54ea3bb881e8f7c21c2a8bbe057601d1ac` |
+| 1a | Passive XLM SAC `transfer` -> W-address (`mux_id = 1042`) | Confirmed | — | — | — | `235cfeef76f553c9a0d267c4b1072a0505740e9c292fe51f00d2993ba4b46bee` |
+| 1b | Classic `TUSD` issuer `transfer` -> W-address (CAP-0067 `mint`) | Confirmed | — | — | — | `202bf9a6f3fc495489f0c21c45d5db54ea3bb881e8f7c21c2a8bbe057601d1ac` |
 | 1c | CAP-0067 Fake-SAC filter + CAP-0088 `closeTimeMs` + `attribute_unallocated` (XLM & TUSD) | Confirmed | — | — | — | XLM `001b3dc988884e73a602188e6c443aaeb86281dbd2c730ab458c738c7a7e38e4` / TUSD `6a1613217ce9e5e683cac0e8e547819a64ebe48fcb7b4d3bf36ac71a25799e29` |
 | 2 | Hybrid `AND` (`Ed25519` + `ML-DSA-65`) `withdraw_from_sub` via `submitOperations` | Confirmed | `6,117,853` (`1.53%`) | `4,980` (`3.77%`) | `23,130` (`0.0023130`) | `fff627c0d69fb532b5f38eab484236951539cf3ee63867ad2b4dff4927fbf4a6` |
 | 3 | Direct external `XLM_SAC.transfer(vault, recipient)` bypass with valid Hybrid key | Rejected (`enforce`) | — | — | — | `Error(Contract, #4)` (`DirectExternalCallForbidden`) |
@@ -58,7 +58,7 @@ Note on fee variance: Proofs `2` (`0.0023130 XLM`), `4b` (`0.0016218 XLM`), and 
 
 ## Protocol 30 Feature Verification Notes
 
-- **CAP-0067 Event Parsing & Allowlist Filtering**: Verified both native XLM SAC `"transfer"` events (`topics = ["transfer", from, to, "native"]`) and Classic wrapped `TUSD` SAC `"mint"` events (`topics = ["mint", to, "TUSD:G..."]`) carrying `{ amount, to_muxed_id: 1042 }`, while failing closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing txHash/eventId, and malformed XDR.
+- **CAP-0067 Event Parsing & Allowlist Filtering**: Verified both native XLM SAC `"transfer"` events (`topics = ["transfer", from, to, "native"]`) and Classic wrapped `TUSD` SAC `"mint"` events (`topics = ["mint", to, "TUSD:<issuer-G-address>"]`) carrying `{ amount, to_muxed_id: 1042 }`, while failing closed on untrusted SACs (`UNTRUSTED_CONTRACT_ID`), failed calls, self-transfers, missing txHash/eventId, and malformed XDR.
 - **CAP-0088 Millisecond Ledger Header Precision**: Verified against live Testnet ledger `6249118` (`closeTimeMs = 1797269243169`, `hasMillisecondPrecision = true`), with unit-tested support for both `stellarValueSignedMs` and `stellarValueEmptyTxSetMs`.
 
 ## Protocol 30 Boundary (Outer Fee-Payers vs. Contract Authorization)

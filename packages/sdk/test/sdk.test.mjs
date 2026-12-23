@@ -145,7 +145,7 @@ test("FIPS 204 ML-DSA-65 golden vector keygen + deterministic signature cross-ch
   );
 });
 
-test("CAP-0067 W... StrKey, transfer/mint parsing, filters, and fail-closed rejections", async () => {
+test("CAP-0067 W-address StrKey, transfer/mint parsing, filters, and fail-closed rejections", async () => {
   const sender = Keypair.random().publicKey();
   const cVault = "CA3X5ELS2M7SJWVPDBZNZQUI4VWM27SYPZPGX6AAPZROUX4HRCOUPLWL";
   const sacId = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
@@ -846,7 +846,7 @@ test("mldsa.js: signature XDR encoders validate exact byte lengths across all 5 
   assert.equal(sov44.vec[0].sym.toString(), "SovereignMlDsa");
 });
 
-test("cap67.js: W... StrKey boundary values (0n, u64::MAX) and invalid C.../W... errors", () => {
+test("cap67.js: W-address StrKey boundary values (0n, u64::MAX) and invalid C-address/W-address errors", () => {
   const cVault = "CA3X5ELS2M7SJWVPDBZNZQUI4VWM27SYPZPGX6AAPZROUX4HRCOUPLWL";
 
   const wZero = encodeMuxedContractAddress(cVault, 0n);
